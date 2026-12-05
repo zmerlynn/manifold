@@ -5,6 +5,7 @@
   <title>ManifoldCAD</title>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description"
     content="Fast, reliable, parametric solid modeling web app. Programmatic 3D design with JavaScript, inspired by and improving upon OpenSCAD & JSCAD. Demonstrates a new GPU-parallel, open-source geometry kernel: Manifold.">
   <meta name="theme-color" content="#A288B3">
@@ -95,5 +96,17 @@
       </div>
     </div>
   </div>
+
+  <div id="dbg" style="position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 4px); right: 4px; z-index: 1001; font: 12px monospace; background: #ffffe0; border: 1px solid #888; padding: 2px 4px;"></div>
+  <script>
+    (() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;top:0;height:env(safe-area-inset-top,0px);width:1px;visibility:hidden';
+      document.body.appendChild(probe);
+      const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+      document.getElementById('dbg').textContent =
+          'build 5, inset ' + probe.getBoundingClientRect().height + 'px, ' + (standalone ? 'app' : 'browser');
+    })();
+  </script>
 </body>
 </html>
