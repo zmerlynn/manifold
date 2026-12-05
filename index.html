@@ -5,8 +5,6 @@
   <title>ManifoldCAD</title>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description"
     content="Fast, reliable, parametric solid modeling web app. Programmatic 3D design with JavaScript, inspired by and improving upon OpenSCAD & JSCAD. Demonstrates a new GPU-parallel, open-source geometry kernel: Manifold.">
   <meta name="theme-color" content="#A288B3">
@@ -40,6 +38,7 @@
 </head>
 
 <body>
+  <div style="position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top, 0px); background: #A288B3; z-index: 1000;"></div>
   <div class="page">
     <div class="container header">
       <p style="flex: 2; margin-left: 16px;"><a target="_blank" href="https://github.com/elalish/manifold">Manifold</a>CAD
