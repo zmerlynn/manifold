@@ -910,7 +910,8 @@ async function createEditor() {
       const code = fragment.substring(codeIdx + CODE_START.length);
       // A link to what this page shows under that name, as the version
       // picker makes, opens it rather than a copy.
-      const shown = exampleFunctions.get(name) ?? getScript(name);
+      const shown =
+          exampleFunctions.get(name) ?? (known(name) ? getScript(name) : null);
       switchTo(shown === code ? name : newItem(code, name).name);
     } else {
       const name = known(fragment) ? fragment : startName;
