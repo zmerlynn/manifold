@@ -898,8 +898,8 @@ async function createEditor() {
 
   // Every version shares one localStorage, and their examples differ, so a
   // name may have nothing behind it here.
-  const known = name =>
-      exampleFunctions.get(name) != null || getScript(name) != null;
+  const known = name => exampleFunctions.get(name) != null ||
+      (name !== 'currentName' && name !== 'safe' && getScript(name) != null);
   const startName = known(currentName) ? currentName : defaultName;
 
   if (fragment.length > 0) {
@@ -913,10 +913,11 @@ async function createEditor() {
       const shown = exampleFunctions.get(name) ?? getScript(name);
       switchTo(shown === code ? name : newItem(code, name).name);
     } else {
-      if (fragment != currentName) {
+      const name = known(fragment) ? fragment : startName;
+      if (name != currentName) {
         autoExecute = true;
       }
-      switchTo(known(fragment) ? fragment : startName);
+      switchTo(name);
     }
   } else {
     switchTo(startName);
