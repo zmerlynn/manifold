@@ -63,6 +63,9 @@ self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const cache = await caches.open(cacheName);
     await cache.addAll(appShellAssets);
+    // Take over at once: the page deletes the 3.5.5 worker's cache, which
+    // that worker still serves from while it stays in control.
+    await self.skipWaiting();
   })());
 });
 
