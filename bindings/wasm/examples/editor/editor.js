@@ -164,13 +164,15 @@ if (navigator.serviceWorker) {
     // may also serve a page until the new one takes over. Only the worker that
     // served the page has its files cached, so the page reloads once under
     // its own worker. The marker stops a reload loop in this tab.
-    const servedBy = navigator.serviceWorker.controller;
+    const servedBy = window.manifoldcadServedBy;
     const key = 'manifoldcad-sw-controller-refresh:' + thisDeployment;
     const reloadOnce = () => {
       if (window.sessionStorage.getItem(key)) return;
       window.sessionStorage.setItem(key, '1');
       window.location.reload();
     };
+    const stopWatching = () => navigator.serviceWorker.removeEventListener(
+        'controllerchange', reloadOnce);
     navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
@@ -182,7 +184,19 @@ if (navigator.serviceWorker) {
             return;
           }
           window.sessionStorage.removeItem(key);
-          registration.update();
+          // A newer worker found by this page's load may still take over from
+          // the one serving it. Once none can, later updates never reload the
+          // page.
+          await registration.update().catch(() => {});
+          const incoming = registration.installing ?? registration.waiting ??
+              (registration.active !== servedBy ? registration.active : null);
+          if (!incoming) {
+            stopWatching();
+            return;
+          }
+          incoming.addEventListener('statechange', () => {
+            if (incoming.state === 'redundant') stopWatching();
+          });
         })
         .catch(error => {
           console.error('Service worker registration failed:', error);

@@ -32,6 +32,9 @@
   <script>
     self.ModelViewerElement = self.ModelViewerElement || {};
     self.ModelViewerElement.modelCacheSize = 0;
+    // The worker that serves this page's files. Read before the editor's
+    // bundle loads, since another worker may take over while it does.
+    self.manifoldcadServedBy = navigator.serviceWorker?.controller;
   </script>
 </head>
 

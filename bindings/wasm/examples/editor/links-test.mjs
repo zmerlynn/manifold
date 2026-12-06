@@ -48,22 +48,19 @@ const contentTypes = {
 };
 
 // Like the root's worker before versioned folders: it answers from the
-// cache first, from one cache shared by every folder.
+// network, falling back to one cache shared by every folder.
 const olderWorker = `
 self.addEventListener('install', e => e.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(caches.match(e.request).then(cached => {
-    const fetched = fetch(e.request).then(async response => {
-      if (response.ok) {
-        const cache = await caches.open('manifoldCAD-cache-v4');
-        await cache.put(e.request, response.clone());
-      }
-      return response;
-    });
-    return cached || fetched;
-  }));
+  e.respondWith(fetch(e.request).then(async response => {
+    if (response.ok) {
+      const cache = await caches.open('manifoldCAD-cache-v4');
+      await cache.put(e.request, response.clone());
+    }
+    return response;
+  }).catch(async () => (await caches.match(e.request)) ?? Response.error()));
 });
 `;
 
@@ -518,6 +515,8 @@ try {
   server.setOldRootWorker(true);
   const oldContext = await browser.createBrowserContext();
   const returning = await oldContext.newPage();
+  await returning.evaluateOnNewDocument(() => sessionStorage.setItem(
+      'loads', String(Number(sessionStorage.getItem('loads')) + 1)));
   await returning.goto(
       server.origin + siteRoot,
       {waitUntil: 'domcontentloaded', timeout: 30000});
@@ -530,15 +529,24 @@ try {
       () => !document.querySelector('#version').disabled, {timeout: 60000});
   await new Promise(resolveWait => setTimeout(resolveWait, 3000));
   server.setOldRootWorker(false);
+  const loadsBefore =
+      await returning.evaluate(() => Number(sessionStorage.getItem('loads')));
   await returning.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  // The new worker takes over, and the page reloads once under it.
   await returning.waitForFunction(
-      async cacheName => (await caches.keys()).includes(cacheName) &&
+      before => Number(sessionStorage.getItem('loads')) === before + 2 &&
           !document.querySelector('#version').disabled,
-      {timeout: 60000}, `manifoldCAD-cache:${server.origin + siteRoot}:v5`);
+      {timeout: 60000}, loadsBefore);
   await new Promise(resolveWait => setTimeout(resolveWait, 5000));
-  await returning.waitForFunction(
-      () => !document.querySelector('#version').disabled, {timeout: 60000});
-  await new Promise(resolveWait => setTimeout(resolveWait, 3000));
+  const [loads, marker] = await returning.evaluate(
+      root => [
+        Number(sessionStorage.getItem('loads')),
+        sessionStorage.getItem('manifoldcad-sw-controller-refresh:' + root),
+      ],
+      server.origin + siteRoot);
+  if (loads !== loadsBefore + 2 || marker) {
+    throw new Error('the root did not reload exactly once under its worker');
+  }
   server.setOffline(true);
   await returning.reload({waitUntil: 'domcontentloaded', timeout: 60000});
   try {

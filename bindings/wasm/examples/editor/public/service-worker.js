@@ -110,9 +110,13 @@ self.addEventListener('fetch', e => {
         return cachedResponse;
       }
 
-      // Only cache successful basic and opaque responses.
+      // Only cache successful basic and opaque responses. A failed write, as
+      // on a full disk, still answers from the network.
       if (response.ok || response.type === 'opaque') {
-        await cache.put(e.request, response.clone());
+        await cache.put(e.request, response.clone()).catch(error => {
+          console.debug(
+              'Service worker could not cache:', e.request.url, error);
+        });
       }
 
       return response;
