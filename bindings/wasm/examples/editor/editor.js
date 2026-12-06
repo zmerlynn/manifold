@@ -201,17 +201,17 @@ if (navigator.serviceWorker) {
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
           await navigator.serviceWorker.ready;
+          // One-time marker for this tab and deployment to avoid a reload
+          // loop.
+          const key = 'manifoldcad-sw-controller-refresh:' + thisDeployment;
           if (servedBy !== serviceWorkerUrl.href) {
-            const key = 'manifoldcad-sw-controller-refresh';
             if (!window.sessionStorage.getItem(key)) {
-              // One-time marker for this tab to avoid a reload loop.
               window.sessionStorage.setItem(key, '1');
               window.location.reload();
               return;
             }
           } else {
-            window.sessionStorage.removeItem(
-                'manifoldcad-sw-controller-refresh');
+            window.sessionStorage.removeItem(key);
           }
           registration.update();
         })
@@ -472,8 +472,14 @@ versionPicker.onchange = () => {
   const target = deploymentFor(version);
   versionPicker.value = shareVersion;
   if (target !== thisDeployment) {
-    // Saved first, so the target finds this script as it is and opens it
-    // rather than a copy.
+    // An unchanged example opens as that version's own example. A script is
+    // saved first, so the target finds it as it is and opens it rather than
+    // a copy.
+    const name = currentFileElement.textContent;
+    if (exampleFunctions.get(name) === editor.getValue()) {
+      window.location.assign(`${target}#` + encodeURIComponent(name));
+      return;
+    }
     saveCurrent();
     window.location.assign(`${target}#v=${version}&` + scriptPayload());
   }
