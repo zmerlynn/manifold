@@ -57,6 +57,7 @@
         </div>
       </div>
       <div class="container" id="button-container">
+        <select id="version" class="margin blue" title="ManifoldCAD version" aria-label="ManifoldCAD version"></select>
         <button type="button" id="compile" class="margin green" disabled><span>Run</span></button>
         <div id="save" class="margin" style="position: relative; ">
           <div class="item">
@@ -89,6 +90,17 @@
         <div id="split-y" class="splitter splitter-y" aria-hidden="true"></div>
         <!-- Draggable pane dividers-end -->
         <div id="console"></div>
+      </div>
+    </div>
+  </div>
+  <div id="bumper" hidden role="dialog" aria-modal="true" aria-labelledby="bumper-title" aria-describedby="bumper-text">
+    <div>
+      <p id="bumper-title">This link does not say which version of ManifoldCAD it was made for.</p>
+      <p id="bumper-text">For now it opens in version 3, but that will not last. Save this link instead, which names the version:</p>
+      <input id="bumper-link" readonly aria-label="Link with a version">
+      <div class="container">
+        <button type="button" id="bumper-copy" class="blue">Copy link</button>
+        <button type="button" id="bumper-open" class="green">Open in v3</button>
       </div>
     </div>
   </div>

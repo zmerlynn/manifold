@@ -1,10 +1,18 @@
 // vite.config.js
+import {readFileSync} from 'fs'
 import {resolve} from 'path'
 import {defineConfig} from 'vite'
 import viteBundleAnalyzer from 'vite-bundle-analyzer';
 import {viteStaticCopy} from 'vite-plugin-static-copy'
 
+// Links and the version picker name the library's version.
+const {version} =
+    JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8'));
+
 export default defineConfig({
+  define: {
+    __MANIFOLD_VERSION__: JSON.stringify(version),
+  },
   worker: {format: 'es'},
   // Relative so a build works from any path.
   base: './',
@@ -38,6 +46,17 @@ export default defineConfig({
         }
       ],
     }),
+    {
+      // Every deployment's version picker reads the site root's copy.
+      name: 'version-json',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'version.json',
+          source: JSON.stringify({version}) + '\n',
+        });
+      },
+    },
     process.env.ANALYZE ? viteBundleAnalyzer() : null
   ].filter(Boolean),
   resolve: {

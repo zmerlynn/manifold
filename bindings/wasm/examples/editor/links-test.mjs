@@ -1,0 +1,386 @@
+// Browser test for the editor's versioned links and version picker. The
+// build is served as the root and as v3/ of a site one folder deep, like the
+// deployments on a fork's preview.
+import {existsSync} from 'node:fs';
+import {readFile, stat} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {extname, relative, resolve} from 'node:path';
+import puppeteer from 'puppeteer-core';
+
+const host = 'manifoldcad.test';
+const siteRoot = '/manifold/';
+const v3 = siteRoot + 'v3/';
+const dist = resolve('dist');
+const chrome = process.env.CHROME_BIN ?? '/usr/bin/google-chrome';
+// Shared, so its name and source carry characters the link must escape, and
+// its name starts like a version.
+const sharedName = 'v=3&x = 50% &';
+const scripts = {
+  good: `import {Manifold} from 'manifold-3d/manifoldCAD';
+export default Manifold.cube(2);
+`,
+  [sharedName]: `import {Manifold} from 'manifold-3d/manifoldCAD';
+// 10 % 3 & a=b #c
+export default Manifold.cube(2);
+`,
+  'v=3&foo': `import {Manifold} from 'manifold-3d/manifoldCAD';
+export default Manifold.cube(4);
+`,
+};
+const {version} =
+    JSON.parse(await readFile(resolve('../../package.json'), 'utf8'));
+if (!/^3\.\d+\.\d+$/.test(version)) {
+  throw new Error(`this test is for a 3.x release, not ${version}`);
+}
+
+if (!existsSync(chrome)) {
+  if (process.env.CI) throw new Error(`Chrome not found at ${chrome}`);
+  console.log(`links test skipped: Chrome not found at ${chrome}`);
+  process.exit(0);
+}
+
+const contentTypes = {
+  '.css': 'text/css',
+  '.html': 'text/html',
+  '.js': 'application/javascript',
+  '.json': 'application/json',
+  '.wasm': 'application/wasm',
+};
+
+function startServer() {
+  const sockets = new Set();
+  const requests = [];
+  // The root's version.json: the build's own, another version's, or none.
+  let rootVersion = 'own';
+  // Offline, every request fails.
+  let offline = false;
+  const server = createServer(async (request, response) => {
+    if (offline) {
+      request.socket.destroy();
+      return;
+    }
+    const url = new URL(request.url, 'http://unused');
+    requests.push(url.pathname);
+    const inV3 = url.pathname.startsWith(v3);
+    const path = url.pathname.startsWith(siteRoot) ?
+        url.pathname.slice((inV3 ? v3 : siteRoot).length) :
+        null;
+    if (!inV3 && path === 'version.json' && rootVersion !== 'own') {
+      if (rootVersion) {
+        response.writeHead(200, {'Content-Type': 'application/json'});
+        response.end(JSON.stringify({version: rootVersion}));
+      } else {
+        response.writeHead(404);
+        response.end('not found');
+      }
+      return;
+    }
+    const file = path == null ? dist : resolve(dist, path || 'index.html');
+    if (relative(dist, file).startsWith('..')) {
+      response.writeHead(403);
+      response.end();
+      return;
+    }
+    try {
+      const info = await stat(file);
+      if (!info.isFile()) throw new Error('not a file');
+      const body = await readFile(file);
+      response.writeHead(200, {
+        'Cache-Control': 'no-cache',
+        'Content-Type':
+            contentTypes[extname(file)] ?? 'application/octet-stream',
+      });
+      response.end(body);
+    } catch {
+      response.writeHead(404);
+      response.end('not found');
+    }
+  });
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  return new Promise(resolveServer => server.listen(0, '127.0.0.1', () => {
+    resolveServer({
+      origin: `http://${host}:${server.address().port}`,
+      requests,
+      setRootVersion: version => {
+        rootVersion = version;
+      },
+      goOffline: () => {
+        offline = true;
+      },
+      stop: () => new Promise(resolveStop => {
+        for (const socket of sockets) socket.destroy();
+        server.close(resolveStop);
+      }),
+    });
+  }));
+}
+
+async function choose(page, name) {
+  await page.waitForFunction(
+      file => [...document.querySelectorAll('#fileDropdown button.item')].some(
+          item => item.textContent.trim() === file),
+      {timeout: 30000}, name);
+  await page.click('#file');
+  await page.evaluate(file => {
+    const button =
+        [...document.querySelectorAll('#fileDropdown button.item')].find(
+            item => item.textContent.trim() === file);
+    button.click();
+  }, name);
+  await page.waitForFunction(
+      file => document.querySelector('#current').textContent === file, {},
+      name);
+}
+
+// The page may leave before its first load completes, so wait on the URL.
+async function open(page, url) {
+  await page.goto('about:blank');
+  await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 30000})
+      .catch(() => {});
+}
+
+async function waitForUrl(page, url) {
+  for (const start = Date.now(); page.url() !== url;) {
+    if (Date.now() - start > 30000) {
+      throw new Error(`expected ${url}, still at ${page.url()}`);
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+  }
+}
+
+// The picker lists majors from 3 up to `newest`, then alpha, with v3 picked.
+async function pickerShows(page, newest) {
+  const expected = [];
+  for (let m = 3; m <= newest; ++m) expected.push(String(m));
+  expected.push('alpha');
+  const shown = () => page.evaluate(
+      () => [...document.querySelectorAll('#version option')].map(
+          option => option.value));
+  for (const start = Date.now();
+       JSON.stringify(await shown()) !== JSON.stringify(expected);) {
+    if (Date.now() - start > 30000) {
+      throw new Error(`picker shows ${await shown()}, expected ${expected}`);
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+  }
+  const picked = await page.$eval('#version', picker => picker.value);
+  if (picked !== '3') throw new Error(`picker picked ${picked}`);
+}
+
+const server = await startServer();
+const browser = await puppeteer.launch({
+  executablePath: chrome,
+  headless: true,
+  args: [
+    '--no-sandbox',
+    `--host-resolver-rules=MAP ${host} 127.0.0.1`,
+    `--unsafely-treat-insecure-origin-as-secure=${server.origin}`,
+  ],
+});
+
+try {
+  const page = await browser.newPage();
+  await page.evaluateOnNewDocument(seed => {
+    for (const [name, code] of Object.entries(seed)) {
+      localStorage.setItem('ManifoldCAD' + name, code);
+    }
+    localStorage.setItem('ManifoldCADsafe', 'false');
+  }, scripts);
+  // Every build writes its version for the picker.
+  if (JSON.parse(await readFile(resolve(dist, 'version.json'), 'utf8'))
+          .version !== version) {
+    throw new Error('version.json does not hold this build\'s version');
+  }
+
+  // Each deployment loads only its own files, plus the root's version.json
+  // (and the root worker's update checks), and its own worker controls its
+  // pages.
+  server.setRootVersion('');
+  for (const deployment of [v3, siteRoot, v3]) {
+    // Let the last page's late requests land first.
+    await page.goto('about:blank');
+    await new Promise(resolveWait => setTimeout(resolveWait, 3000));
+    server.requests.length = 0;
+    await page.goto(
+        server.origin + deployment,
+        {waitUntil: 'domcontentloaded', timeout: 30000});
+    await page.waitForFunction(
+        worker => navigator.serviceWorker.controller?.scriptURL === worker &&
+            !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
+        {timeout: 30000},
+        server.origin + deployment + 'service-worker.js');
+    const outside = server.requests.filter(
+        path => !path.startsWith(deployment) ||
+            (deployment === siteRoot && path.startsWith(v3)));
+    if (outside.some(
+            path => path !== siteRoot + 'version.json' &&
+                path !== siteRoot + 'service-worker.js')) {
+      throw new Error(`${deployment} loaded ${outside}`);
+    }
+  }
+  // Without the root's version.json, the picker lists v3 and alpha.
+  await pickerShows(page, 3);
+  // With it, up to the root's major.
+  server.setRootVersion('4.0.0');
+  await page.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await pickerShows(page, 4);
+  server.setRootVersion('own');
+  await page.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await pickerShows(page, 3);
+
+  // Share names version 3 ahead of the model.
+  await choose(page, sharedName);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = text => {
+      window.copied = text;
+      return Promise.resolve();
+    };
+  });
+  await page.click('#share');
+  const shared = new URL(await page.evaluate(() => window.copied));
+  const sharedPayload = shared.hash.substring('#v=3&'.length);
+  if (!shared.hash.startsWith('#v=3&') ||
+      decodeURIComponent(sharedPayload) !==
+          sharedName + '<code>' + scripts[sharedName]) {
+    throw new Error(`share wrote ${shared}`);
+  }
+
+  const savedCopies = () => page.evaluate(
+      name => Object.keys(localStorage)
+                  .filter(key => key.startsWith('ManifoldCAD' + name))
+                  .length,
+      sharedName);
+  const ranHere = name => page.waitForFunction(
+      name => document.querySelector('#current').textContent === name &&
+          document.querySelector('#viewer').src &&
+          !document.querySelector('#compile').classList.contains('cancel'),
+      {timeout: 60000}, name);
+  const halted = async (url, v) => {
+    await page.waitForFunction(
+        v => document.querySelector('#poster').textContent.includes(`"${v}"`),
+        {timeout: 30000}, v);
+    await new Promise(resolveWait => setTimeout(resolveWait, 2000));
+    if (page.url() !== url ||
+        await page.evaluate(
+            () => document.querySelector('#viewer').src ||
+                !document.querySelector('#bumper').hidden ||
+                !document.querySelector('#share').closest('[inert]'))) {
+      throw new Error(`a link for version ${v} opened at ${url}`);
+    }
+  };
+
+  for (const deployment of [siteRoot, v3]) {
+    const here = server.origin + deployment;
+    // A script name in the hash stays put, even one that looks versioned.
+    for (const name of ['Intro', 'v=3&foo']) {
+      await open(page, here + '#' + name);
+      await page.waitForFunction(
+          file => document.querySelector('#current').textContent === file, {},
+          name);
+      if (page.url() !== here + '#' + name ||
+          await page.$eval('#bumper', bumper => !bumper.hidden)) {
+        throw new Error(`${deployment}: script name ${name} moved`);
+      }
+    }
+
+    // A v3 link runs here. The shared script is already here, so the link
+    // opens it rather than a copy.
+    let copies = await savedCopies();
+    await open(page, here + '#v=3&' + sharedPayload);
+    await ranHere(sharedName);
+    if (await savedCopies() !== copies) {
+      throw new Error(`${deployment}: a link copied a script it already has`);
+    }
+    // A different script under that name runs as a copy.
+    await open(
+        page,
+        here + '#v=3&' +
+            encodeURIComponent(sharedName + '<code>' + scripts.good));
+    await page.waitForFunction(
+        name => document.querySelector('#current')
+                    .textContent.startsWith(name + ' ') &&
+            document.querySelector('#viewer').src &&
+            !document.querySelector('#compile').classList.contains('cancel'),
+        {timeout: 60000}, sharedName);
+    copies = await savedCopies();
+
+    // A link for another version goes straight to its deployment with the
+    // same hash, without saving the script here. The root takes a newer
+    // major, and says so when it is not newer than the root either.
+    for (const [v, target] of [['alpha', siteRoot + 'alpha/'], ['4', siteRoot]]) {
+      await open(page, here + `#v=${v}&${sharedPayload}`);
+      const url = server.origin + target + `#v=${v}&${sharedPayload}`;
+      await waitForUrl(page, url);
+      if (target === siteRoot) await halted(url, v);
+      if (await savedCopies() !== copies) {
+        throw new Error(`${deployment}: a v=${v} link saved its script here`);
+      }
+    }
+
+    // A version with no deployment stays put, without saving or running its
+    // script.
+    for (const v of ['3.0', '3.5', '2', '']) {
+      const url = here + `#v=${v}&${sharedPayload}`;
+      await open(page, url);
+      await halted(url, v);
+      if (await savedCopies() !== copies) {
+        throw new Error(`${deployment}: a v=${v} link saved its script here`);
+      }
+    }
+  }
+
+  // A link without a version runs on v3/.
+  const oldLink = server.origin + v3 + '#' + sharedPayload;
+  let copies = await savedCopies();
+  await open(page, oldLink);
+  await ranHere(sharedName);
+  if (new URL(page.url()).pathname !== v3 || await savedCopies() !== copies) {
+    throw new Error('a link without a version did not run on v3/');
+  }
+  // On the root it waits on the bumper, which offers the link with v=3 and
+  // opens v3/ on a click.
+  const bumpedUrl = server.origin + siteRoot + '#' + sharedPayload;
+  await open(page, bumpedUrl);
+  await page.waitForSelector('#bumper:not([hidden])', {timeout: 30000});
+  if (!await page.evaluate(
+          () => document.querySelector('.page').inert &&
+              document.activeElement.closest('#bumper'))) {
+    throw new Error('bumper does not hold the focus');
+  }
+  const offered = await page.$eval('#bumper-link', input => input.value);
+  if (offered !== server.origin + siteRoot + '#v=3&' + sharedPayload) {
+    throw new Error(`bumper offered ${offered}`);
+  }
+  await new Promise(resolveWait => setTimeout(resolveWait, 2000));
+  if (page.url() !== bumpedUrl || await savedCopies() !== copies) {
+    throw new Error('bumper did not wait for a click');
+  }
+  await page.click('#bumper-open');
+  await waitForUrl(page, oldLink);
+  await ranHere(sharedName);
+
+  // Picking a version opens the current script there, as a link for that
+  // version.
+  server.setRootVersion('4.0.0');
+  for (const [v, target] of [['alpha', siteRoot + 'alpha/'], ['4', siteRoot]]) {
+    await open(page, server.origin + v3 + '#good');
+    await choose(page, sharedName);
+    await pickerShows(page, 4);
+    await page.select('#version', v);
+    await waitForUrl(page, server.origin + target + `#v=${v}&${sharedPayload}`);
+  }
+
+  // Offline, the picker keeps the root's last version.
+  await open(page, server.origin + v3 + '#good');
+  await pickerShows(page, 4);
+  server.goOffline();
+  await page.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await pickerShows(page, 4);
+  console.log('PASS versioned links, bumper, version picker and v3/ paths');
+} finally {
+  await browser.close();
+  await server.stop();
+}

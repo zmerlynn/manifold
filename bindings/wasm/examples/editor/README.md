@@ -24,3 +24,13 @@ On Linux/macOS:
 
 This will include the analyzer in the build and output a report.
 
+## Links to models
+
+A shareable link carries a model in its hash: `#v=<version>&<name><code><source>`, where `<name><code><source>` is URI-encoded as a whole. A hash without `<code>` names an existing script or example, such as `#Intro`, and never carries `v=`.
+
+`<version>` is the major version of the API the model was written for, such as `v=3`, or `v=alpha` for a prerelease build. Share writes this page's. A link opens here if its version matches this page. Otherwise the page opens the same link on that version's deployment: `alpha/`, or the site root for a newer major, since the root serves the newest major. A version with no deployment, or whose deployment is this page, says that version is not available here, and does not load or run the model. Older links have no `v=`. The `v3/` deployment runs them. Anywhere else they show a page that offers the same link with `v=3` to save, then open on `v3/` after a click.
+
+The version picker next to Run lists the majors from 3 up to the one in the site root's `version.json`, which every build writes, plus alpha. Picking one opens the current script on that version's deployment, as a link with that version.
+
+To test links and the picker in a browser, run `npm run test:links` after `npm run build`.
+

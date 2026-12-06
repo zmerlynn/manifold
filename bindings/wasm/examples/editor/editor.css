@@ -66,6 +66,18 @@ button:hover {
   filter: brightness(0.9);
 }
 
+#version {
+  height: 36px;
+  padding: 0 0.5em;
+  border: none;
+  border-radius: 18px;
+  color: black;
+  font-family: 'Rubik', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
 .name {
   border: none;
   height: 36px;
@@ -224,7 +236,40 @@ model-viewer {
 }
 
 .monaco-editor .monaco-scrollable-element > .scrollbar {
-    z-index: 0 !important; 
+    z-index: 0 !important;
+}
+
+#bumper:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.4);
+  font-size: 16px;
+  font-weight: normal;
+}
+
+#bumper > div {
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 32px));
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px;
+  border-radius: 18px;
+  background-color: #fff;
+}
+
+#bumper input {
+  box-sizing: border-box;
+  width: calc(100% - 16px);
+  margin: 8px;
+  font-size: 14px;
+}
+
+#bumper button {
+  margin: 8px;
 }
 
 .show {

@@ -27,6 +27,132 @@ const CODE_START = '<code>';
 // Loaded globally by examples.js
 const exampleFunctions = self.examples;
 
+// Links ---------------------------------------------------------------
+
+// A share link's hash is `v=<version>&` followed by `<name><code><script>`,
+// URI-encoded. Links made before versions have no `v=`. Any other hash names
+// a script.
+const locationHash = window.location.hash.substring(1);
+let sharedPayload = locationHash;
+let fragment = '';
+let linkVersion = null;
+try {
+  fragment = decodeURIComponent(sharedPayload);
+  const versioned = /^v=([^&]*)&(.*)$/s.exec(sharedPayload);
+  const versionedFragment = versioned && decodeURIComponent(versioned[2]);
+  if (versionedFragment?.includes(CODE_START)) {
+    [, linkVersion, sharedPayload] = versioned;
+    fragment = versionedFragment;
+  }
+} catch {
+  fragment = '';
+}
+
+// A link names a major version, or `alpha` for a prerelease. Share writes
+// this page's. A prerelease page also runs links for its major.
+const [pageCore, pagePrerelease] = __MANIFOLD_VERSION__.split('-');
+const pageMajor = pageCore.split('.')[0];
+const shareVersion = pagePrerelease ? 'alpha' : pageMajor;
+const linkMatchesPage = linkVersion === pageMajor ||
+    (linkVersion === 'alpha' && pagePrerelease != null);
+
+// The editor is deployed at the site root, at alpha/ and at v<major>/, and
+// older releases at vX.Y.Z/.
+const siteRoot = new URL(
+    /\/(alpha|v\d+(\.\d+)*(-[\w.-]+)?)\/[^/]*$/.test(window.location.pathname) ?
+        '../' :
+        './',
+    window.location.href);
+const thisDeployment = new URL('./', window.location.href).href;
+const v3Deployment = new URL('v3/', siteRoot).href;
+
+// The folder that serves a version: alpha/, the site root for the newest
+// major, and v<major>/ for older ones, from 3 on. A major above this page's
+// goes to the site root, which knows the newest. Null if there is none.
+function deploymentFor(version) {
+  if (version === 'alpha') return new URL('alpha/', siteRoot).href;
+  if (!/^[1-9][0-9]*$/.test(version) || Number(version) < 3) return null;
+  return Number(version) < Number(pageMajor) ?
+      new URL(`v${version}/`, siteRoot).href :
+      siteRoot.href;
+}
+
+const poster = document.querySelector('#poster');
+const linkTarget =
+    linkVersion != null && !linkMatchesPage && deploymentFor(linkVersion);
+// A link whose deployment is this one has nowhere to go.
+const leaving = linkTarget && linkTarget !== thisDeployment;
+const unknownVersion = linkVersion != null && !linkMatchesPage && !leaving;
+// A link without a version is for v3, so v3/ runs it.
+const bumped = linkVersion == null && fragment.includes(CODE_START) &&
+    thisDeployment !== v3Deployment;
+if (leaving) {
+  // Another deployment may not be cached, so offline it waits for a
+  // connection, or for the user to try anyway.
+  const linkUrl = `${linkTarget}#v=${linkVersion}&${sharedPayload}`;
+  if (navigator.onLine) {
+    poster.textContent = `Opening in version ${linkVersion}...`;
+    window.location.replace(linkUrl);
+  } else {
+    const tryLink = document.createElement('a');
+    tryLink.href = linkUrl;
+    tryLink.textContent = 'Try now';
+    poster.replaceChildren(
+        `This link opens in version ${linkVersion} once you are online. `,
+        tryLink);
+    window.addEventListener('online', () => window.location.replace(linkUrl));
+  }
+} else if (unknownVersion) {
+  // The script stays in the link, unsaved and not run.
+  const editorLink = document.createElement('a');
+  editorLink.href = './';
+  editorLink.textContent = 'Open the editor';
+  poster.replaceChildren(
+      `This link is for ManifoldCAD version "${
+          linkVersion}", which is not available here yet. `,
+      editorLink);
+} else if (bumped) {
+  // It opens on v3/ after a click, without a version. Back returns here.
+  const v3Url = v3Deployment + '#' + sharedPayload;
+  const versionedLink = document.querySelector('#bumper-link');
+  const copyButton = document.querySelector('#bumper-copy');
+  const openButton = document.querySelector('#bumper-open');
+  versionedLink.value = new URL('#v=3&' + sharedPayload, siteRoot).href;
+  copyButton.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(versionedLink.value);
+      copyButton.textContent = 'Copied';
+    } catch {
+      copyButton.textContent = 'Copy failed: copy the link above';
+      versionedLink.select();
+    }
+  };
+  // Offline, the first click waits for a connection and a second one tries
+  // anyway.
+  let waiting = false;
+  openButton.onclick = () => {
+    if (navigator.onLine || waiting) {
+      window.location.assign(v3Url);
+    } else {
+      waiting = true;
+      openButton.textContent = 'Offline: opens when connected, or click again';
+      window.addEventListener(
+          'online', () => window.location.assign(v3Url), {once: true});
+    }
+  };
+  document.querySelector('.page').inert = true;
+  document.querySelector('#bumper').hidden = false;
+  copyButton.focus();
+}
+// Nothing else runs on a page that is leaving or not opening its link, so
+// the editor's controls do nothing there.
+if (leaving || unknownVersion || bumped) {
+  for (const controls of document.querySelectorAll('.header, #editor')) {
+    controls.inert = true;
+  }
+  await new Promise(() => {});
+}
+
 if (navigator.serviceWorker) {
   const params = new URLSearchParams(window.location.search);
   const disableServiceWorker = params.has('no-sw');
@@ -289,15 +415,45 @@ undoButton.onclick = () => editor.trigger('ignored', 'undo');
 redoButton.onclick = () => editor.trigger('ignored', 'redo');
 formatButton.onclick = () =>
     editor.trigger('ignored', 'editor.action.formatDocument');
+const scriptPayload = () => encodeURIComponent(
+    currentFileElement.textContent + CODE_START + editor.getValue());
 shareButton.onclick = () => {
   const url = new URL(window.location.toString());
-  url.hash =
-      '#' +
-      encodeURIComponent(
-          currentFileElement.textContent + CODE_START + editor.getValue());
+  url.hash = `#v=${shareVersion}&` + scriptPayload();
   navigator.clipboard.writeText(url.toString());
   console.log('Shareable link copied to clipboard!');
   console.log('Consider shortening this URL using tinyURL.com');
+};
+
+// The version picker opens the current script in another version. It lists
+// majors from 3 up to the site root's, which is the newest, and alpha.
+const versionPicker = document.querySelector('#version');
+const versionLabel = version => version === 'alpha' ? version : `v${version}`;
+versionPicker.add(new Option(versionLabel(shareVersion), shareVersion));
+fetch(new URL('version.json', siteRoot))
+    .then(response => response.json())
+    .then(({version}) => parseInt(version))
+    .catch(() => NaN)
+    .then(rootMajor => {
+      // Without the root's version, list this page's major. A release page
+      // always lists its own.
+      const newest =
+          Math.max(rootMajor || pageMajor, pagePrerelease ? 0 : pageMajor);
+      const versions = [];
+      for (let major = 3; major <= newest; ++major) {
+        versions.push(String(major));
+      }
+      versions.push('alpha');
+      versionPicker.replaceChildren(...versions.map(
+          version => new Option(
+              versionLabel(version), version, false,
+              version === shareVersion)));
+    });
+versionPicker.onchange = () => {
+  const version = versionPicker.value;
+  versionPicker.value = shareVersion;
+  window.location.assign(
+      `${deploymentFor(version)}#v=${version}&` + scriptPayload());
 };
 
 // File UI ------------------------------------------------------------
@@ -558,7 +714,6 @@ newButton.onclick = function() {
 };
 
 const runButton = document.querySelector('#compile');
-const poster = document.querySelector('#poster');
 let manifoldInitialized = false;
 let autoExecute = true;
 
@@ -714,14 +869,20 @@ async function createEditor() {
     }
   }
 
-  if (window.location.hash.length > 0) {
-    const fragment = decodeURIComponent(window.location.hash.substring(1));
+  if (locationHash && !fragment) {
+    console.log('Could not read the shared model from the URL.');
+  }
+
+  if (fragment.length > 0) {
     const codeIdx = fragment.indexOf(CODE_START);
     if (codeIdx != -1) {
       autoExecute = true;
       const name = fragment.substring(0, codeIdx);
+      const code = fragment.substring(codeIdx + CODE_START.length);
+      // A link to a script this page already has, as the version picker
+      // makes, opens that script rather than a copy.
       switchTo(
-          newItem(fragment.substring(codeIdx + CODE_START.length), name).name);
+          getAllScripts()[name] === code ? name : newItem(code, name).name);
     } else {
       if (fragment != currentName) {
         autoExecute = true;
