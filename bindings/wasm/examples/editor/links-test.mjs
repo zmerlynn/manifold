@@ -107,8 +107,8 @@ function startServer() {
       setRootVersion: version => {
         rootVersion = version;
       },
-      goOffline: () => {
-        offline = true;
+      setOffline: value => {
+        offline = value;
       },
       stop: () => new Promise(resolveStop => {
         for (const socket of sockets) socket.destroy();
@@ -182,7 +182,12 @@ const browser = await puppeteer.launch({
 });
 
 try {
+  // Which worker served each page: the one controlling it from the start.
+  const noteServedBy = () => {
+    window.servedBy = navigator.serviceWorker.controller?.scriptURL;
+  };
   const page = await browser.newPage();
+  await page.evaluateOnNewDocument(noteServedBy);
   await page.evaluateOnNewDocument(seed => {
     for (const [name, code] of Object.entries(seed)) {
       localStorage.setItem('ManifoldCAD' + name, code);
@@ -203,7 +208,7 @@ try {
   }, server.origin + siteRoot + 'version.json');
 
   // Each deployment loads only its own files, plus the root's version.json
-  // (and the root worker's update checks), and its own worker controls its
+  // (and the workers' update checks), and its own worker serves its
   // pages.
   server.setRootVersion('');
   for (const deployment of [v3, siteRoot, v3]) {
@@ -215,7 +220,7 @@ try {
         server.origin + deployment,
         {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.waitForFunction(
-        worker => navigator.serviceWorker.controller?.scriptURL === worker &&
+        worker => window.servedBy === worker &&
             !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
         {timeout: 30000},
         server.origin + deployment + 'service-worker.js');
@@ -224,7 +229,7 @@ try {
             (deployment === siteRoot && path.startsWith(v3)));
     if (outside.some(
             path => path !== siteRoot + 'version.json' &&
-                path !== siteRoot + 'service-worker.js')) {
+                !path.endsWith('/service-worker.js'))) {
       throw new Error(`${deployment} loaded ${outside}`);
     }
   }
@@ -387,9 +392,40 @@ try {
   // Offline, the picker keeps the root's last version.
   await open(page, server.origin + v3 + '#good');
   await pickerShows(page, 4);
-  server.goOffline();
+  server.setOffline(true);
   await page.reload({waitUntil: 'domcontentloaded', timeout: 30000});
   await pickerShows(page, 4);
+
+  // A first visit to v3/ under the site root's worker still works offline
+  // once v3/'s own worker has taken over.
+  server.setOffline(false);
+  const context = await browser.createBrowserContext();
+  const visitor = await context.newPage();
+  await visitor.evaluateOnNewDocument(noteServedBy);
+  for (const deployment of [siteRoot, v3]) {
+    await visitor.goto(
+        server.origin + deployment,
+        {waitUntil: 'domcontentloaded', timeout: 30000});
+    await visitor.waitForFunction(
+        worker => window.servedBy === worker &&
+            !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
+        {timeout: 30000},
+        server.origin + deployment + 'service-worker.js');
+  }
+  // Let the editor finish loading online first.
+  await visitor.waitForFunction(
+      () => !document.querySelector('#version').disabled, {timeout: 60000});
+  await new Promise(resolveWait => setTimeout(resolveWait, 3000));
+  server.setOffline(true);
+  await visitor.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  try {
+    // The picker is enabled once the editor has loaded.
+    await visitor.waitForFunction(
+        () => !document.querySelector('#version').disabled, {timeout: 30000});
+  } catch {
+    throw new Error('v3/ first opened under the root worker failed offline');
+  }
+  await context.close();
   console.log('PASS versioned links, bumper, version picker and v3/ paths');
 } finally {
   await browser.close();

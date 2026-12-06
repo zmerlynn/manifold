@@ -187,11 +187,15 @@ if (navigator.serviceWorker) {
     // redirect registration into /assets.
     const serviceWorkerUrl =
         new URL('./service-worker.js', window.location.href);
+    // The site root's worker also covers the other deployments, and serves
+    // one until its own worker is installed. Only the worker that served the
+    // page has its files cached.
+    const servedBy = navigator.serviceWorker.controller?.scriptURL;
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
           await navigator.serviceWorker.ready;
-          if (!navigator.serviceWorker.controller) {
+          if (servedBy !== serviceWorkerUrl.href) {
             const key = 'manifoldcad-sw-controller-refresh';
             if (!window.sessionStorage.getItem(key)) {
               // One-time marker for this tab to avoid a reload loop.
@@ -461,6 +465,9 @@ versionPicker.onchange = () => {
   const target = deploymentFor(version);
   versionPicker.value = shareVersion;
   if (target !== thisDeployment) {
+    // Saved first, so the target finds this script as it is and opens it
+    // rather than a copy.
+    saveCurrent();
     window.location.assign(`${target}#v=${version}&` + scriptPayload());
   }
 };
