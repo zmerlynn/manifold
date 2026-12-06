@@ -186,6 +186,15 @@ if (navigator.serviceWorker) {
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
+          // If this load's install fails, no worker takes over, and a later
+          // install from another tab does not reload this one.
+          const first = registration.installing;
+          first?.addEventListener('statechange', () => {
+            if (first.state === 'redundant' && !registration.installing &&
+                !registration.waiting && !registration.active) {
+              stopWatching();
+            }
+          });
           await navigator.serviceWorker.ready;
           if (navigator.serviceWorker.controller !== servedBy ||
               servedBy?.scriptURL !== serviceWorkerUrl.href) {
@@ -208,6 +217,7 @@ if (navigator.serviceWorker) {
           });
         })
         .catch(error => {
+          stopWatching();
           console.error('Service worker registration failed:', error);
         });
   }
