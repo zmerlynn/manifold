@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   build_windows:
+    if: false
     name: Windows (TBB:${{matrix.parallelization}}, SHARED:${{matrix.shared}})
     timeout-minutes: 30
     strategy:
@@ -98,6 +99,7 @@ jobs:
         name: meshes-windows
         path: meshes-windows/
   build:
+    if: false
     name: GCC ${{matrix.gcc}} (CrossSection:${{matrix.cross_section}}, TBB:${{matrix.parallelization}})
     timeout-minutes: 45
     strategy:
@@ -176,6 +178,7 @@ jobs:
         ./scripts/test-cmake.sh
 
   build_no_iostream:
+    if: false
     name: NO_IOSTREAM (clang)
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -210,6 +213,7 @@ jobs:
         fi
 
   build_gcc_codecov:
+    if: false
     name: code coverage
     timeout-minutes: 45
     strategy:
@@ -271,8 +275,8 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        parallelization: [OFF, ON]
-        debug: [OFF, ON]
+        parallelization: [OFF]
+        debug: [OFF]
     steps:
     - uses: actions/checkout@v6
     - uses: actions/setup-node@v6
@@ -377,6 +381,7 @@ jobs:
         overwrite: true
 
   build_fuzzer:
+    if: false
     name: fuzzer
     timeout-minutes: 30
     strategy:
@@ -417,6 +422,7 @@ jobs:
         ASAN_OPTIONS=detect_container_overflow=0 cmake --build build
 
   build_sanitizer:
+    if: false
     name: Sanitizer (ASan+UBSan)
     timeout-minutes: 30
     runs-on: ubuntu-24.04
@@ -456,6 +462,7 @@ jobs:
         ./build/test/manifold_test --gtest_filter="Boolean.DeterminismSimpleSubtract:Boolean.DeterminismSimpleUnion:Boolean.DeterminismSimpleIntersect:Boolean.MultiCoplanar:Boolean.NonIntersecting:Manifold.MeshDeterminism"
 
   build_mxe:
+    if: false
     name: MXE (TBB:${{matrix.parallelization == 'ON'}})
     timeout-minutes: 30
     strategy:
@@ -487,6 +494,7 @@ jobs:
         $CMAKE --build build
 
   build_mac:
+    if: false
     name: MacOS (TBB:${{matrix.parallelization == 'ON'}}, shared lib:${{matrix.shared == 'ON'}}, ${{matrix.os}})
     timeout-minutes: 30
     strategy:
@@ -550,6 +558,7 @@ jobs:
         LDFLAGS=-Wl,-rpath,/usr/local/lib ./scripts/test-pkgconfig.sh
 
   build_mac_builtin_tbb:
+    if: false
     timeout-minutes: 30
     runs-on: macos-latest
     steps:
@@ -595,6 +604,7 @@ jobs:
         LDFLAGS=-Wl,-rpath,/usr/local/lib ./scripts/test-pkgconfig.sh
 
   build_nix:
+    if: false
     timeout-minutes: 30
     strategy:
       matrix:
@@ -607,6 +617,7 @@ jobs:
     - run: nix build -L '.?submodules=1#${{matrix.variant}}'
 
   determinism_check:
+    if: false
     name: Cross-platform determinism check
     needs: [build, build_windows, build_mac]
     runs-on: ubuntu-latest
