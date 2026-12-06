@@ -52,9 +52,10 @@ function startServer() {
   const requests = [];
   // The root's version.json: the build's own, another version's, or none.
   let rootVersion = 'own';
-  // Offline, every request fails.
+  // Offline, every request fails, or with 'stall' never gets an answer.
   let offline = false;
   const server = createServer(async (request, response) => {
+    if (offline === 'stall') return;
     if (offline) {
       request.socket.destroy();
       return;
@@ -444,16 +445,32 @@ try {
   await visitor.waitForFunction(
       () => !document.querySelector('#version').disabled, {timeout: 60000});
   await new Promise(resolveWait => setTimeout(resolveWait, 3000));
-  server.setOffline(true);
-  await visitor.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  // A stalled network falls back to v3/'s own cache.
+  server.setOffline('stall');
+  await visitor.reload({waitUntil: 'domcontentloaded', timeout: 60000});
   try {
     // The picker is enabled once the editor has loaded.
     await visitor.waitForFunction(
-        () => !document.querySelector('#version').disabled, {timeout: 30000});
+        () => !document.querySelector('#version').disabled, {timeout: 120000});
   } catch {
     throw new Error('v3/ first opened under the root worker failed offline');
   }
   await context.close();
+  server.setOffline(false);
+
+  // A share link opened in a fresh browser runs its model.
+  const firstContext = await browser.createBrowserContext();
+  const first = await firstContext.newPage();
+  await first.goto(
+      server.origin + v3 + '#v=3&' +
+          encodeURIComponent('shared<code>' + scripts.good),
+      {waitUntil: 'domcontentloaded', timeout: 30000});
+  await first.waitForFunction(
+      () => document.querySelector('#current').textContent === 'shared' &&
+          document.querySelector('#viewer').src &&
+          !document.querySelector('#compile').classList.contains('cancel'),
+      {timeout: 60000});
+  await firstContext.close();
   console.log('PASS versioned links, bumper, version picker and v3/ paths');
 } finally {
   await browser.close();
