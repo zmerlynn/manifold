@@ -171,9 +171,18 @@ if (navigator.serviceWorker) {
       window.sessionStorage.setItem(key, '1');
       window.location.reload();
     };
+    // Another scope's worker taking over, such as a newer root worker on a
+    // folder's page, does not spend the reload: this folder's worker follows.
+    const onControllerChange = () => {
+      if (navigator.serviceWorker.controller?.scriptURL ===
+          serviceWorkerUrl.href) {
+        reloadOnce();
+      }
+    };
     const stopWatching = () => navigator.serviceWorker.removeEventListener(
-        'controllerchange', reloadOnce);
-    navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
+        'controllerchange', onControllerChange);
+    navigator.serviceWorker.addEventListener(
+        'controllerchange', onControllerChange);
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
