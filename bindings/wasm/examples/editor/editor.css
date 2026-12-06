@@ -66,6 +66,18 @@ button:hover {
   filter: brightness(0.9);
 }
 
+#version {
+  height: 36px;
+  padding: 0 0.5em;
+  border: none;
+  border-radius: 18px;
+  color: black;
+  font-family: 'Rubik', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
 .name {
   border: none;
   height: 36px;
@@ -216,7 +228,7 @@ model-viewer {
     app-region: drag;
   }
 
-  .header :is(a, button, .dropdown) {
+  .header :is(a, button, select, .dropdown) {
     app-region: no-drag;
   }
 }

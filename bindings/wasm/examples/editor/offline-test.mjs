@@ -1,6 +1,7 @@
-// Browser regression test for the editor's versioned links and its service
-// worker's stalled-network fallback. The build is served as alpha/ of a site
-// one folder deep, like the deployed alpha on a fork's preview.
+// Browser regression test for the editor's versioned links, its version
+// picker and its service worker's stalled-network fallback. The build is
+// served as alpha/ and as the root of a site one folder deep, like the
+// deployments on a fork's preview.
 import {existsSync} from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -42,8 +43,11 @@ const major = core.split('.')[0];
 const ownVersion = prerelease ? 'alpha' : major;
 // A prerelease page also opens links for its major.
 const runVersions = prerelease ? ['alpha', major] : [major];
-// Versions this page cannot open: another major, and anything finer.
-const otherVersions = [String(Number(major) + 1), `${major}.0`, '3.5', ''];
+const newerMajor = String(Number(major) + 1);
+// Where alpha/ sends links it does not open. A newer major goes to the root.
+const routes = {'3': siteRoot + 'v3/', [newerMajor]: siteRoot};
+// Versions with no deployment, and a release build's own folder for alpha.
+const otherVersions = [`${major}.0`, '3.5', '2', ''];
 if (!prerelease) otherVersions.push('alpha');
 if (major === '3') {
   throw new Error(`version ${version} cannot tell v=3 links from its own`);
@@ -58,15 +62,31 @@ if (!existsSync(chrome)) {
 function startServer() {
   const sockets = new Set();
   let offline = false;
+  // The root's version.json: the build's own, another version's, or none.
+  let rootVersion = 'own';
   const server = createServer(async (request, response) => {
     if (offline) return;
     const url = new URL(request.url, 'http://unused');
-    if (!url.pathname.startsWith(prefix)) {
+    const atRoot = !url.pathname.startsWith(prefix);
+    const path = url.pathname.startsWith(siteRoot) ?
+        url.pathname.slice((atRoot ? siteRoot : prefix).length) :
+        null;
+    if (atRoot && path === 'version.json' && rootVersion !== 'own') {
+      if (rootVersion) {
+        response.writeHead(200, {'Content-Type': 'application/json'});
+        response.end(JSON.stringify({version: rootVersion}));
+      } else {
+        response.writeHead(404);
+        response.end('not found');
+      }
+      return;
+    }
+    if (path == null) {
       response.writeHead(404);
       response.end('not found');
       return;
     }
-    const name = url.pathname.slice(prefix.length) || 'index.html';
+    const name = path || 'index.html';
     const file = resolve(dist, name);
     if (relative(dist, file).startsWith('..')) {
       response.writeHead(403);
@@ -97,6 +117,9 @@ function startServer() {
       origin: `http://${host}:${server.address().port}`,
       goOffline: () => {
         offline = true;
+      },
+      setRootVersion: version => {
+        rootVersion = version;
       },
       stop: () => new Promise(resolveStop => {
         for (const socket of sockets) socket.destroy();
@@ -179,6 +202,26 @@ async function waitForUrl(page, url) {
   }
 }
 
+// The picker lists majors from 3 up to `newest`, then alpha, with this
+// page's own version picked.
+async function pickerShows(page, newest) {
+  const expected = [];
+  for (let m = 3; m <= newest; ++m) expected.push(String(m));
+  expected.push('alpha');
+  const shown = () => page.evaluate(
+      () => [...document.querySelectorAll('#version option')].map(
+          option => option.value));
+  for (const start = Date.now();
+       JSON.stringify(await shown()) !== JSON.stringify(expected);) {
+    if (Date.now() - start > 30000) {
+      throw new Error(`picker shows ${await shown()}, expected ${expected}`);
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+  }
+  const picked = await page.$eval('#version', picker => picker.value);
+  if (picked !== ownVersion) throw new Error(`picker picked ${picked}`);
+}
+
 async function stubClipboard(page) {
   await page.evaluate(() => {
     navigator.clipboard.writeText = text => {
@@ -207,13 +250,32 @@ try {
     }
     localStorage.setItem('ManifoldCADsafe', 'false');
   }, scripts);
-  await page.goto(
-      server.origin + prefix, {waitUntil: 'domcontentloaded', timeout: 30000});
-  await page.waitForFunction(
-      () => navigator.serviceWorker.controller &&
-          !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
-      {timeout: 30000});
+  // Every build writes its version for the picker.
+  if (JSON.parse(await readFile(resolve(dist, 'version.json'), 'utf8'))
+          .version !== version) {
+    throw new Error('version.json does not hold this build\'s version');
+  }
+  // Without the root's version.json, the picker lists up to this page's
+  // major.
+  server.setRootVersion('');
+  // Each deployment's own worker controls its pages.
+  for (const deployment of [prefix, siteRoot, prefix]) {
+    await page.goto(
+        server.origin + deployment,
+        {waitUntil: 'domcontentloaded', timeout: 30000});
+    await page.waitForFunction(
+        worker => navigator.serviceWorker.controller?.scriptURL === worker &&
+            !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
+        {timeout: 30000},
+        server.origin + deployment + 'service-worker.js');
+  }
+  await pickerShows(page, Number(major));
+  // With it, up to the root's major, and always this page's if it is a
+  // release.
+  server.setRootVersion('3.5.5');
   await page.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await pickerShows(page, prerelease ? 3 : Number(major));
+  server.setRootVersion('own');
 
   const cdp = await page.createCDPSession();
   const manifest = await cdp.send('Page.getAppManifest');
@@ -267,38 +329,64 @@ try {
     'web+manifoldcad: link': hash => handler.url.replace(
         '%s', encodeURIComponent('web+manifoldcad:' + hash)),
   };
+  const savedCopies = () => page.evaluate(
+      name => Object.keys(localStorage)
+                  .filter(key => key.startsWith('ManifoldCAD' + name))
+                  .length,
+      sharedName);
+  const ranHere = name => page.waitForFunction(
+      name => document.querySelector('#current').textContent === name &&
+          document.querySelector('#viewer').src &&
+          !document.querySelector('#compile').classList.contains('cancel'),
+      {timeout: 60000}, name);
   for (const [form, linkTo] of Object.entries(linkForms)) {
-    // A link for this version runs here, as a copy of the shared script.
+    // A link for this version runs here. The shared script is already here,
+    // so the link opens it rather than a copy.
+    let copies = await savedCopies();
     for (const v of runVersions) {
       await open(page, linkTo(`v=${v}&${sharedPayload}`));
-      await page.waitForFunction(
-          name => document.querySelector('#current')
-                      .textContent.startsWith(name + ' ') &&
-              document.querySelector('#viewer').src &&
-              !document.querySelector('#compile').classList.contains('cancel'),
-          {timeout: 60000}, sharedName);
-      if (await page.evaluate(
-              () => localStorage.getItem(
-                  'ManifoldCAD' +
-                  document.querySelector('#current').textContent)) !==
-          scripts[sharedName]) {
-        throw new Error(`${form}: v=${v} opened a different script`);
+      await ranHere(sharedName);
+      if (await savedCopies() !== copies) {
+        throw new Error(`${form}: v=${v} copied a script it already has`);
       }
     }
+    // A different script under that name runs as a copy.
+    await open(
+        page,
+        linkTo(
+            `v=${ownVersion}&` +
+            encodeURIComponent(sharedName + '<code>' + scripts.good)));
+    await page.waitForFunction(
+        name => document.querySelector('#current')
+                    .textContent.startsWith(name + ' ') &&
+            document.querySelector('#viewer').src &&
+            !document.querySelector('#compile').classList.contains('cancel'),
+        {timeout: 60000}, sharedName);
+    if (await page.evaluate(
+            () => localStorage.getItem(
+                'ManifoldCAD' +
+                document.querySelector('#current').textContent)) !==
+        scripts.good) {
+      throw new Error(`${form}: a changed script did not open as a copy`);
+    }
+    copies = await savedCopies();
 
-    // A v3 link goes straight to v3/, without its version and without
-    // saving the script here.
+    // A link for another version goes straight to its deployment with the
+    // same hash, without saving the script here. The root takes a newer
+    // major, and says so when it is not newer than the root either.
     const old = sharedPayload;
-    const savedCopies = () => page.evaluate(
-        name => Object.keys(localStorage)
-                    .filter(key => key.startsWith('ManifoldCAD' + name))
-                    .length,
-        sharedName);
-    const copies = await savedCopies();
-    await open(page, linkTo(`v=3&${old}`));
-    await waitForUrl(page, v3 + old);
-    if (await savedCopies() !== copies) {
-      throw new Error(`${form}: a v3 link saved its script here`);
+    for (const [v, target] of Object.entries(routes)) {
+      await open(page, linkTo(`v=${v}&${old}`));
+      await waitForUrl(page, server.origin + target + `#v=${v}&${old}`);
+      if (target === siteRoot) {
+        await page.waitForFunction(
+            v => document.querySelector('#poster').textContent.includes(
+                `"${v}"`),
+            {timeout: 30000}, v);
+      }
+      if (await savedCopies() !== copies) {
+        throw new Error(`${form}: a v=${v} link saved its script here`);
+      }
     }
 
     // Offline, it waits for a connection first, and offers to try anyway.
@@ -311,14 +399,15 @@ try {
     await page.removeScriptToEvaluateOnNewDocument(offline.identifier);
     await new Promise(resolveWait => setTimeout(resolveWait, 2000));
     if (page.url() !== stayUrl ||
-        await page.$eval('#poster a', link => link.href) !== v3 + old) {
+        await page.$eval('#poster a', link => link.href) !==
+            v3 + 'v=3&' + old) {
       throw new Error(`${form}: an offline v3 link did not wait`);
     }
     await page.evaluate(() => {
       window.backOnline = true;
       window.dispatchEvent(new Event('online'));
     });
-    await waitForUrl(page, v3 + old);
+    await waitForUrl(page, v3 + 'v=3&' + old);
 
     // A link without a version waits on the bumper, which offers the link
     // with v=3 and opens v3/ on a click.
@@ -386,17 +475,39 @@ try {
         () => !document.querySelector('#compile').disabled, {timeout: 60000});
   }
 
-  // Reload offline from an editor page.
+  // Picking a version opens the current script there, as a link for that
+  // version. On a prerelease page, its own major is the root's.
+  const picks = {'3': siteRoot + 'v3/'};
+  if (prerelease) picks[major] = siteRoot;
+  for (const [v, target] of Object.entries(picks)) {
+    await open(page, server.origin + prefix + '#good');
+    await choose(page, sharedName);
+    const copies = await savedCopies();
+    await page.select('#version', v);
+    await waitForUrl(page, server.origin + target + `#v=${v}&${sharedPayload}`);
+    if (target === siteRoot) {
+      await ranHere(sharedName);
+      if (await savedCopies() !== copies) {
+        throw new Error(`picking ${v} copied the script`);
+      }
+    }
+  }
+
+  // Reload offline from an editor page. The picker keeps the root's last
+  // version.
+  server.setRootVersion('6.0.0');
   await open(page, server.origin + prefix + '#good');
   await page.waitForFunction(
       () => document.querySelector('#current').textContent === 'good',
       {timeout: 60000});
+  await pickerShows(page, 6);
   server.goOffline();
   try {
     await page.reload({waitUntil: 'domcontentloaded', timeout: 15000});
   } catch {
     throw new Error('offline reload did not complete');
   }
+  await pickerShows(page, 6);
   await choose(page, 'good');
   if (await run(page) !== 'done')
     throw new Error('offline reload did not run a cached model');

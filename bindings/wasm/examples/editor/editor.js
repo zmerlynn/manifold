@@ -69,27 +69,41 @@ const siteRoot = new URL(
         '../' :
         './',
     window.location.href);
-// Links for v3 open on this deployment, which reads the whole hash as the
-// payload, without a version.
-const v3Url = new URL('v3/#' + sharedPayload, siteRoot).href;
+const thisDeployment = new URL('./', window.location.href).href;
+
+// The folder that serves a version: alpha/, the site root for the newest
+// major, and v<major>/ for older ones, from 3 on. A major above this page's
+// goes to the site root, which knows the newest. Null if there is none.
+function deploymentFor(version) {
+  if (version === 'alpha') return new URL('alpha/', siteRoot).href;
+  if (!/^[1-9][0-9]*$/.test(version) || Number(version) < 3) return null;
+  return Number(version) < Number(pageMajor) ?
+      new URL(`v${version}/`, siteRoot).href :
+      siteRoot.href;
+}
 
 const poster = document.querySelector('#poster');
-const leavesForV3 = linkVersion === '3' && !linkMatchesPage;
-const unknownVersion = linkVersion != null && !linkMatchesPage && !leavesForV3;
+const linkTarget =
+    linkVersion != null && !linkMatchesPage && deploymentFor(linkVersion);
+// A link whose deployment is this one has nowhere to go.
+const leaving = linkTarget && linkTarget !== thisDeployment;
+const unknownVersion = linkVersion != null && !linkMatchesPage && !leaving;
 const bumped = linkVersion == null && fragment.includes(CODE_START);
-if (leavesForV3) {
+if (leaving) {
   // Another deployment may not be cached, so offline it waits for a
   // connection, or for the user to try anyway.
+  const linkUrl = `${linkTarget}#v=${linkVersion}&${sharedPayload}`;
   if (navigator.onLine) {
-    poster.textContent = 'Opening in version 3...';
-    window.location.replace(v3Url);
+    poster.textContent = `Opening in version ${linkVersion}...`;
+    window.location.replace(linkUrl);
   } else {
-    const v3Link = document.createElement('a');
-    v3Link.href = v3Url;
-    v3Link.textContent = 'Try now';
+    const tryLink = document.createElement('a');
+    tryLink.href = linkUrl;
+    tryLink.textContent = 'Try now';
     poster.replaceChildren(
-        'This link opens in version 3 once you are online. ', v3Link);
-    window.addEventListener('online', () => window.location.replace(v3Url));
+        `This link opens in version ${linkVersion} once you are online. `,
+        tryLink);
+    window.addEventListener('online', () => window.location.replace(linkUrl));
   }
 } else if (unknownVersion) {
   // The script stays in the link, unsaved and not run.
@@ -101,8 +115,9 @@ if (leavesForV3) {
           linkVersion}", which is not available here yet. `,
       editorLink);
 } else if (bumped) {
-  // A link without a version opens on v3 for now, after a click. Back
-  // returns here.
+  // A link without a version opens on v3 for now, after a click, without a
+  // version. Back returns here.
+  const v3Url = new URL('v3/#' + sharedPayload, siteRoot).href;
   const versionedLink = document.querySelector('#bumper-link');
   const copyButton = document.querySelector('#bumper-copy');
   const openButton = document.querySelector('#bumper-open');
@@ -135,7 +150,7 @@ if (leavesForV3) {
 }
 // Nothing else runs on a page that is leaving or not opening its link, so
 // the editor's controls do nothing there.
-if (leavesForV3 || unknownVersion || bumped) {
+if (leaving || unknownVersion || bumped) {
   for (const controls of document.querySelectorAll('.header, #editor')) {
     controls.inert = true;
   }
@@ -406,15 +421,45 @@ undoButton.onclick = () => editor.trigger('ignored', 'undo');
 redoButton.onclick = () => editor.trigger('ignored', 'redo');
 formatButton.onclick = () =>
     editor.trigger('ignored', 'editor.action.formatDocument');
+const scriptPayload = () => encodeURIComponent(
+    currentFileElement.textContent + CODE_START + editor.getValue());
 shareButton.onclick = () => {
   const url = new URL(window.location.toString());
-  url.hash =
-      `#v=${shareVersion}&` +
-      encodeURIComponent(
-          currentFileElement.textContent + CODE_START + editor.getValue());
+  url.hash = `#v=${shareVersion}&` + scriptPayload();
   navigator.clipboard.writeText(url.toString());
   console.log('Shareable link copied to clipboard!');
   console.log('Consider shortening this URL using tinyURL.com');
+};
+
+// The version picker opens the current script in another version. It lists
+// majors from 3 up to the site root's, which is the newest, and alpha.
+const versionPicker = document.querySelector('#version');
+const versionLabel = version => version === 'alpha' ? version : `v${version}`;
+versionPicker.add(new Option(versionLabel(shareVersion), shareVersion));
+fetch(new URL('version.json', siteRoot))
+    .then(response => response.json())
+    .then(({version}) => parseInt(version))
+    .catch(() => NaN)
+    .then(rootMajor => {
+      // Without the root's version, list this page's major. A release page
+      // always lists its own.
+      const newest =
+          Math.max(rootMajor || pageMajor, pagePrerelease ? 0 : pageMajor);
+      const versions = [];
+      for (let major = 3; major <= newest; ++major) {
+        versions.push(String(major));
+      }
+      versions.push('alpha');
+      versionPicker.replaceChildren(...versions.map(
+          version => new Option(
+              versionLabel(version), version, false,
+              version === shareVersion)));
+    });
+versionPicker.onchange = () => {
+  const version = versionPicker.value;
+  versionPicker.value = shareVersion;
+  window.location.assign(
+      `${deploymentFor(version)}#v=${version}&` + scriptPayload());
 };
 
 // File UI ------------------------------------------------------------
@@ -845,8 +890,11 @@ async function createEditor() {
     if (codeIdx != -1) {
       autoExecute = true;
       const name = fragment.substring(0, codeIdx);
+      const code = fragment.substring(codeIdx + CODE_START.length);
+      // A link to a script this page already has, as the version picker
+      // makes, opens that script rather than a copy.
       switchTo(
-          newItem(fragment.substring(codeIdx + CODE_START.length), name).name);
+          getAllScripts()[name] === code ? name : newItem(code, name).name);
     } else {
       if (fragment != currentName) {
         autoExecute = true;

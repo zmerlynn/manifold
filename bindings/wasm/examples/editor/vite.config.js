@@ -58,6 +58,17 @@ export default defineConfig({
         }
       ],
     }),
+    {
+      // Every deployment's version picker reads the site root's copy.
+      name: 'version-json',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'version.json',
+          source: JSON.stringify({version}) + '\n',
+        });
+      },
+    },
     process.env.ANALYZE ? viteBundleAnalyzer() : null
   ].filter(Boolean),
   resolve: {
