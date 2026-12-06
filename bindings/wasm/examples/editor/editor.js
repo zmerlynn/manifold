@@ -898,10 +898,6 @@ async function createEditor() {
     switchTo(startName);
   }
 
-  if (manifoldInitialized) {
-    initializeRun();
-  }
-
   editor.onDidChangeModelContent(e => {
     const activeName = currentFileElement.textContent;
 
@@ -937,8 +933,9 @@ async function createEditor() {
   };
 };
 
+const editorReady = createEditor();
 // The picker carries the editor's script.
-createEditor().then(() => {
+editorReady.then(() => {
   versionPicker.disabled = false;
 });
 
@@ -1410,9 +1407,8 @@ function createWorker() {
     const message = e.data;
 
     if (message?.type === 'ready') {
-      if (editor != null && !manifoldInitialized) {
-        initializeRun();
-      }
+      // Run once the editor has loaded the starting script.
+      if (!manifoldInitialized) editorReady.then(initializeRun);
       manifoldInitialized = true;
 
     } else if (message?.type === 'error') {
