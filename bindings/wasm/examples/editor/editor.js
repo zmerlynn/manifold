@@ -27,6 +27,121 @@ const CODE_START = '<code>';
 // Loaded globally by examples.js
 const exampleFunctions = self.examples;
 
+// Links ---------------------------------------------------------------
+
+// A share link's hash is `v=<version>&` followed by `<name><code><script>`,
+// URI-encoded. A web+manifoldcad:<hash> link arrives as #open=<the link,
+// escaped>. Chrome escapes the whole link with uppercase hex, so it starts
+// with this prefix. Any other hash names a script.
+const locationHash = window.location.hash.substring(1);
+const protocolLink = 'open=web%2Bmanifoldcad%3A';
+let sharedPayload = locationHash;
+let fragment = '';
+let linkVersion = null;
+try {
+  if (locationHash.startsWith(protocolLink)) {
+    sharedPayload =
+        decodeURIComponent(locationHash.substring(protocolLink.length));
+  }
+  fragment = decodeURIComponent(sharedPayload);
+  const versioned = /^v=([^&]*)&(.*)$/s.exec(sharedPayload);
+  const versionedFragment = versioned && decodeURIComponent(versioned[2]);
+  if (versionedFragment?.includes(CODE_START)) {
+    [, linkVersion, sharedPayload] = versioned;
+    fragment = versionedFragment;
+  }
+} catch {
+  fragment = '';
+}
+
+// A link names a major version, or `alpha` for a prerelease. Share writes
+// this page's. A prerelease page also runs links for its major.
+const [pageCore, pagePrerelease] = __MANIFOLD_VERSION__.split('-');
+const pageMajor = pageCore.split('.')[0];
+const shareVersion = pagePrerelease ? 'alpha' : pageMajor;
+const linkMatchesPage = linkVersion === pageMajor ||
+    (linkVersion === 'alpha' && pagePrerelease != null);
+
+// The editor is deployed at the site root, at alpha/ and at v<major>/, and
+// older releases at vX.Y.Z/.
+const siteRoot = new URL(
+    /\/(alpha|v\d+(\.\d+)*(-[\w.-]+)?)\/[^/]*$/.test(window.location.pathname) ?
+        '../' :
+        './',
+    window.location.href);
+// Links for v3 open on this deployment, which reads the whole hash as the
+// payload, without a version.
+const v3Url = new URL('v3/#' + sharedPayload, siteRoot).href;
+
+const poster = document.querySelector('#poster');
+const leavesForV3 = linkVersion === '3' && !linkMatchesPage;
+const unknownVersion = linkVersion != null && !linkMatchesPage && !leavesForV3;
+const bumped = linkVersion == null && fragment.includes(CODE_START);
+if (leavesForV3) {
+  // Another deployment may not be cached, so offline it waits for a
+  // connection, or for the user to try anyway.
+  if (navigator.onLine) {
+    poster.textContent = 'Opening in version 3...';
+    window.location.replace(v3Url);
+  } else {
+    const v3Link = document.createElement('a');
+    v3Link.href = v3Url;
+    v3Link.textContent = 'Try now';
+    poster.replaceChildren(
+        'This link opens in version 3 once you are online. ', v3Link);
+    window.addEventListener('online', () => window.location.replace(v3Url));
+  }
+} else if (unknownVersion) {
+  // The script stays in the link, unsaved and not run.
+  const editorLink = document.createElement('a');
+  editorLink.href = './';
+  editorLink.textContent = 'Open the editor';
+  poster.replaceChildren(
+      `This link is for ManifoldCAD version "${
+          linkVersion}", which is not available here yet. `,
+      editorLink);
+} else if (bumped) {
+  // A link without a version opens on v3 for now, after a click. Back
+  // returns here.
+  const versionedLink = document.querySelector('#bumper-link');
+  const copyButton = document.querySelector('#bumper-copy');
+  const openButton = document.querySelector('#bumper-open');
+  versionedLink.value = new URL('#v=3&' + sharedPayload, siteRoot).href;
+  copyButton.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(versionedLink.value);
+      copyButton.textContent = 'Copied';
+    } catch {
+      copyButton.textContent = 'Copy failed: copy the link above';
+      versionedLink.select();
+    }
+  };
+  // Offline, the first click waits for a connection and a second one tries
+  // anyway.
+  let waiting = false;
+  openButton.onclick = () => {
+    if (navigator.onLine || waiting) {
+      window.location.assign(v3Url);
+    } else {
+      waiting = true;
+      openButton.textContent = 'Offline: opens when connected, or click again';
+      window.addEventListener(
+          'online', () => window.location.assign(v3Url), {once: true});
+    }
+  };
+  document.querySelector('.page').inert = true;
+  document.querySelector('#bumper').hidden = false;
+  copyButton.focus();
+}
+// Nothing else runs on a page that is leaving or not opening its link, so
+// the editor's controls do nothing there.
+if (leavesForV3 || unknownVersion || bumped) {
+  for (const controls of document.querySelectorAll('.header, #editor')) {
+    controls.inert = true;
+  }
+  await new Promise(() => {});
+}
+
 if (navigator.serviceWorker) {
   const params = new URLSearchParams(window.location.search);
   const disableServiceWorker = params.has('no-sw');
@@ -294,7 +409,7 @@ formatButton.onclick = () =>
 shareButton.onclick = () => {
   const url = new URL(window.location.toString());
   url.hash =
-      '#' +
+      `#v=${shareVersion}&` +
       encodeURIComponent(
           currentFileElement.textContent + CODE_START + editor.getValue());
   navigator.clipboard.writeText(url.toString());
@@ -562,7 +677,6 @@ newButton.onclick = function() {
 };
 
 const runButton = document.querySelector('#compile');
-const poster = document.querySelector('#poster');
 let manifoldInitialized = false;
 let autoExecute = true;
 
@@ -722,17 +836,7 @@ async function createEditor() {
     }
   }
 
-  // A web+manifoldcad:<payload> link arrives as #open=<the link, escaped>,
-  // where <payload> is the same as the #hash of a share link. Chrome escapes
-  // the whole link with uppercase hex, so it starts with this prefix.
-  const hash = window.location.hash.substring(1);
-  const link = 'open=web%2Bmanifoldcad%3A';
-  let fragment = '';
-  try {
-    fragment = hash.startsWith(link) ?
-        decodeURIComponent(decodeURIComponent(hash.substring(link.length))) :
-        decodeURIComponent(hash);
-  } catch {
+  if (locationHash && !fragment) {
     console.log('Could not read the shared model from the URL.');
   }
 

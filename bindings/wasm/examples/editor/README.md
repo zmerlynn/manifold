@@ -26,4 +26,6 @@ This will include the analyzer in the build and output a report.
 
 ## Links to models
 
-A shareable link carries a model in its hash: `#<name><code><source>`, URI-encoded as a whole. The installed app also handles `web+manifoldcad:<payload>` links, where `<payload>` is the same as that hash, so `web+manifoldcad:Box%3Ccode%3E...` opens the same model as `https://manifoldcad.org/#Box%3Ccode%3E...`. A payload without `<code>` names an existing script or example, such as `web+manifoldcad:Intro`.
+A shareable link carries a model in its hash: `#v=<version>&<name><code><source>`, where `<name><code><source>` is URI-encoded as a whole. The installed app also handles `web+manifoldcad:<payload>` links, where `<payload>` is the same as that hash, so `web+manifoldcad:v=4&Box%3Ccode%3E...` opens the same model as `https://manifoldcad.org/#v=4&Box%3Ccode%3E...`. A payload without `<code>` names an existing script or example, such as `web+manifoldcad:Intro`, and never carries `v=`.
+
+`<version>` is the major version of the API the model was written for, such as `v=4`, or `v=alpha` for a prerelease build. Share writes this page's. A link opens here if its version matches this page. A prerelease page also opens links for its major. A `v=3` link opens on the `v3/` deployment. Any other version says that version is not available here, and does not load or run the model. Older links have no `v=`. They show a page that offers the same link with `v=3` to save, then open on `v3/` after a click.
