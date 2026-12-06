@@ -179,23 +179,33 @@ if (navigator.serviceWorker) {
         reloadOnce();
       }
     };
-    const stopWatching = () => navigator.serviceWorker.removeEventListener(
-        'controllerchange', onControllerChange);
+    let watching = true;
+    const stopWatching = () => {
+      watching = false;
+      navigator.serviceWorker.removeEventListener(
+          'controllerchange', onControllerChange);
+    };
     navigator.serviceWorker.addEventListener(
         'controllerchange', onControllerChange);
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
-          // If this load's install fails, no worker takes over, and a later
-          // install from another tab does not reload this one.
+          // If this load's install fails, a worker installed later from
+          // another tab takes over this page without reloading it.
+          // The registration may still list the failed worker as installing
+          // when its state changes.
           const first = registration.installing;
-          first?.addEventListener('statechange', () => {
-            if (first.state === 'redundant' && !registration.installing &&
+          const stopIfFailed = () => {
+            if (first.state === 'redundant' &&
+                [null, first].includes(registration.installing) &&
                 !registration.waiting && !registration.active) {
               stopWatching();
             }
-          });
+          };
+          first?.addEventListener('statechange', stopIfFailed);
+          if (first) stopIfFailed();
           await navigator.serviceWorker.ready;
+          if (!watching) return;
           if (navigator.serviceWorker.controller !== servedBy ||
               servedBy?.scriptURL !== serviceWorkerUrl.href) {
             reloadOnce();
