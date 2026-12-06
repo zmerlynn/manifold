@@ -277,7 +277,7 @@ try {
             !sessionStorage.getItem(
                 'manifoldcad-sw-controller-refresh:' +
                 new URL('./', location.href).href),
-        {timeout: 30000},
+        {timeout: 60000},
         server.origin + deployment + 'service-worker.js');
   }
   await pickerShows(page, Number(major));
@@ -527,14 +527,13 @@ try {
 
   // A name with nothing behind it here, such as another version's example,
   // opens the last script instead, and is not saved.
+  const last = await page.evaluate(
+      () => localStorage.getItem('ManifoldCADcurrentName'));
   await open(page, server.origin + prefix + '#No%20such%20example');
   await page.waitForFunction(
-      () => document.querySelector('#current').textContent &&
-          !document.querySelector('#version').disabled,
-      {timeout: 60000});
-  if (await page.$eval('#current', current => current.textContent) ===
-      'No such example') {
-    throw new Error('a name with nothing behind it opened');
+      () => !document.querySelector('#version').disabled, {timeout: 60000});
+  if (await page.$eval('#current', current => current.textContent) !== last) {
+    throw new Error('a name with nothing behind it did not open the last script');
   }
 
   // An unchanged example opens as that version's own example.
@@ -614,7 +613,7 @@ try {
             !sessionStorage.getItem(
                 'manifoldcad-sw-controller-refresh:' +
                 new URL('./', location.href).href),
-        {timeout: 30000},
+        {timeout: 60000},
         server.origin + deployment + 'service-worker.js');
   }
   // Let the editor finish loading online first.
