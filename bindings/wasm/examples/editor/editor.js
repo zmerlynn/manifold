@@ -55,12 +55,10 @@ try {
 }
 
 // A link names a major version, or `alpha` for a prerelease. Share writes
-// this page's. A prerelease page also runs links for its major.
+// this page's.
 const [pageCore, pagePrerelease] = __MANIFOLD_VERSION__.split('-');
 const pageMajor = pageCore.split('.')[0];
 const shareVersion = pagePrerelease ? 'alpha' : pageMajor;
-const linkMatchesPage = linkVersion === pageMajor ||
-    (linkVersion === 'alpha' && pagePrerelease != null);
 
 // The editor is deployed at the site root, at alpha/ and at v<major>/, and
 // older releases at vX.Y.Z/.
@@ -82,13 +80,23 @@ function deploymentFor(version) {
       siteRoot.href;
 }
 
+// A link runs here for this page's major, and for alpha on a prerelease page
+// or on alpha/, which holds a release build for a while after each release.
+// A prerelease page also runs links for its major.
+const linkMatchesPage = linkVersion === pageMajor ||
+    (linkVersion === 'alpha' &&
+     (pagePrerelease != null || deploymentFor('alpha') === thisDeployment));
+
 const poster = document.querySelector('#poster');
 const linkTarget =
     linkVersion != null && !linkMatchesPage && deploymentFor(linkVersion);
 // A link whose deployment is this one has nowhere to go.
 const leaving = linkTarget && linkTarget !== thisDeployment;
 const unknownVersion = linkVersion != null && !linkMatchesPage && !leaving;
-const bumped = linkVersion == null && fragment.includes(CODE_START);
+// A link without a version was made on the deployment it names. On the site
+// root that was version 3.
+const bumped = linkVersion == null && fragment.includes(CODE_START) &&
+    thisDeployment === siteRoot.href;
 if (leaving) {
   // Another deployment may not be cached, so offline it waits for a
   // connection, or for the user to try anyway.
@@ -457,9 +465,11 @@ fetch(new URL('version.json', siteRoot))
     });
 versionPicker.onchange = () => {
   const version = versionPicker.value;
+  const target = deploymentFor(version);
   versionPicker.value = shareVersion;
-  window.location.assign(
-      `${deploymentFor(version)}#v=${version}&` + scriptPayload());
+  if (target !== thisDeployment) {
+    window.location.assign(`${target}#v=${version}&` + scriptPayload());
+  }
 };
 
 // File UI ------------------------------------------------------------
@@ -941,6 +951,10 @@ async function createEditor() {
 };
 
 const editorReady = createEditor();
+// The picker carries the editor's script.
+editorReady.then(() => {
+  versionPicker.disabled = false;
+});
 
 async function initializeAutoTypings(showTypeIndicator) {
   const {AutoTypings, JsDelivrSourceResolver, LocalStorageCache} =

@@ -41,14 +41,17 @@ const {version} =
 const [core, prerelease] = version.split('-');
 const major = core.split('.')[0];
 const ownVersion = prerelease ? 'alpha' : major;
-// A prerelease page also opens links for its major.
-const runVersions = prerelease ? ['alpha', major] : [major];
+// alpha/ opens links for alpha, also when it holds a release build, and for
+// its major.
+const runVersions = ['alpha', major];
 const newerMajor = String(Number(major) + 1);
 // Where alpha/ sends links it does not open. A newer major goes to the root.
 const routes = {'3': siteRoot + 'v3/', [newerMajor]: siteRoot};
-// Versions with no deployment, and a release build's own folder for alpha.
+// Versions with no deployment.
 const otherVersions = [`${major}.0`, '3.5', '2', ''];
-if (!prerelease) otherVersions.push('alpha');
+// Links the tests open but this page has never seen, so opening one would
+// save it.
+const freshName = 'v=3&y = 50% &';
 if (major === '3') {
   throw new Error(`version ${version} cannot tell v=3 links from its own`);
 }
@@ -323,12 +326,20 @@ try {
           .manifest.protocolHandlers.find(
               ({protocol}) => protocol === 'web+manifoldcad');
   const v3 = server.origin + siteRoot + 'v3/#';
+  // Each form opens on alpha/, or on another deployment.
   const linkForms = {
-    'share link': hash => server.origin + prefix + '#' + hash,
+    'share link': (hash, at = prefix) => server.origin + at + '#' + hash,
     // Chrome escapes the link like encodeURIComponent into the handler's %s.
-    'web+manifoldcad: link': hash => handler.url.replace(
-        '%s', encodeURIComponent('web+manifoldcad:' + hash)),
+    'web+manifoldcad: link': (hash, at = prefix) =>
+        handler.url.replace(prefix, at)
+            .replace('%s', encodeURIComponent('web+manifoldcad:' + hash)),
   };
+  const fresh = encodeURIComponent(freshName + '<code>' + scripts[sharedName]);
+  const freshCopies = () => page.evaluate(
+      name => Object.keys(localStorage)
+                  .filter(key => key.startsWith('ManifoldCAD' + name))
+                  .length,
+      freshName);
   const savedCopies = () => page.evaluate(
       name => Object.keys(localStorage)
                   .filter(key => key.startsWith('ManifoldCAD' + name))
@@ -371,20 +382,20 @@ try {
     }
     copies = await savedCopies();
 
+    // From here on the links carry a script this page has never seen.
     // A link for another version goes straight to its deployment with the
     // same hash, without saving the script here. The root takes a newer
     // major, and says so when it is not newer than the root either.
-    const old = sharedPayload;
     for (const [v, target] of Object.entries(routes)) {
-      await open(page, linkTo(`v=${v}&${old}`));
-      await waitForUrl(page, server.origin + target + `#v=${v}&${old}`);
+      await open(page, linkTo(`v=${v}&${fresh}`));
+      await waitForUrl(page, server.origin + target + `#v=${v}&${fresh}`);
       if (target === siteRoot) {
         await page.waitForFunction(
             v => document.querySelector('#poster').textContent.includes(
                 `"${v}"`),
             {timeout: 30000}, v);
       }
-      if (await savedCopies() !== copies) {
+      if (await freshCopies() !== 0) {
         throw new Error(`${form}: a v=${v} link saved its script here`);
       }
     }
@@ -394,24 +405,25 @@ try {
         () => Object.defineProperty(
             navigator, 'onLine',
             {get: () => window.backOnline === true, configurable: true}));
-    const stayUrl = linkTo(`v=3&${old}`);
+    const stayUrl = linkTo(`v=3&${fresh}`);
     await open(page, stayUrl);
     await page.removeScriptToEvaluateOnNewDocument(offline.identifier);
     await new Promise(resolveWait => setTimeout(resolveWait, 2000));
     if (page.url() !== stayUrl ||
         await page.$eval('#poster a', link => link.href) !==
-            v3 + 'v=3&' + old) {
+            v3 + 'v=3&' + fresh) {
       throw new Error(`${form}: an offline v3 link did not wait`);
     }
     await page.evaluate(() => {
       window.backOnline = true;
       window.dispatchEvent(new Event('online'));
     });
-    await waitForUrl(page, v3 + 'v=3&' + old);
+    await waitForUrl(page, v3 + 'v=3&' + fresh);
 
-    // A link without a version waits on the bumper, which offers the link
-    // with v=3 and opens v3/ on a click.
-    const bumpedUrl = linkTo(old);
+    // On the site root, a link without a version waits on the bumper, which
+    // offers the link with v=3 and opens v3/ on a click. Nothing runs
+    // behind it.
+    const bumpedUrl = linkTo(fresh, siteRoot);
     await open(page, bumpedUrl);
     await page.waitForSelector('#bumper:not([hidden])', {timeout: 30000});
     if (!await page.evaluate(
@@ -420,7 +432,7 @@ try {
       throw new Error(`${form}: bumper does not hold the focus`);
     }
     const offered = await page.$eval('#bumper-link', input => input.value);
-    if (offered !== server.origin + siteRoot + '#v=3&' + old) {
+    if (offered !== server.origin + siteRoot + '#v=3&' + fresh) {
       throw new Error(`${form}: bumper offered ${offered}`);
     }
     await stubClipboard(page);
@@ -429,7 +441,8 @@ try {
       throw new Error(`${form}: bumper did not copy its link`);
     }
     await new Promise(resolveWait => setTimeout(resolveWait, 2000));
-    if (page.url() !== bumpedUrl || await savedCopies() !== copies) {
+    if (page.url() !== bumpedUrl || await freshCopies() !== 0 ||
+        await page.$eval('#viewer', viewer => viewer.src)) {
       throw new Error(`${form}: bumper did not wait for a click`);
     }
     await page.evaluate(
@@ -442,12 +455,12 @@ try {
     }
     // A second click tries anyway.
     await page.click('#bumper-open');
-    await waitForUrl(page, v3 + old);
+    await waitForUrl(page, v3 + fresh);
 
     // A link for a version this page does not know names that version and
     // stays put, without saving or running its script, also on a reload.
     for (const v of otherVersions) {
-      const futureUrl = linkTo(`v=${v}&${sharedPayload}`);
+      const futureUrl = linkTo(`v=${v}&${fresh}`);
       await open(page, futureUrl);
       for (const load of ['open', 'reload']) {
         if (load === 'reload') {
@@ -458,7 +471,7 @@ try {
                 `"${v}"`),
             {timeout: 30000}, v);
         await new Promise(resolveWait => setTimeout(resolveWait, 2000));
-        if (page.url() !== futureUrl || await savedCopies() !== copies ||
+        if (page.url() !== futureUrl || await freshCopies() !== 0 ||
             await page.evaluate(
                 () => document.querySelector('#viewer').src ||
                     !document.querySelector('#bumper').hidden ||
@@ -473,6 +486,17 @@ try {
     await waitForUrl(page, server.origin + prefix);
     await page.waitForFunction(
         () => !document.querySelector('#compile').disabled, {timeout: 60000});
+
+    // Off the site root, a link without a version was made where it opens,
+    // so it runs there.
+    await open(page, linkTo(fresh));
+    await ranHere(freshName);
+    await choose(page, 'good');
+    await page.evaluate(name => {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('ManifoldCAD' + name)) localStorage.removeItem(key);
+      }
+    }, freshName);
   }
 
   // Picking a version opens the current script there, as a link for that
