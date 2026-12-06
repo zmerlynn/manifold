@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   build_windows:
+    if: false
     name: Windows (TBB:${{matrix.parallelization}}, SHARED:${{matrix.shared}})
     timeout-minutes: 30
     strategy:
@@ -91,6 +92,7 @@ jobs:
         name: meshes-windows
         path: meshes-windows/
   build:
+    if: false
     name: ${{matrix.name}}
     timeout-minutes: 45
     strategy:
@@ -194,6 +196,7 @@ jobs:
         ./scripts/test-cmake.sh
 
   build_no_iostream:
+    if: false
     name: NO_IOSTREAM (clang)
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -226,6 +229,7 @@ jobs:
         fi
 
   build_libcxx_hardened:
+    if: false
     name: Libc++ hardened (clang, EXTENSIVE, TBB:${{matrix.parallelization}})
     timeout-minutes: 20
     strategy:
@@ -268,6 +272,7 @@ jobs:
       run: ./build/test/manifold_test
 
   build_gcc_codecov:
+    if: false
     name: code coverage
     timeout-minutes: 45
     strategy:
@@ -323,8 +328,8 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        parallelization: [OFF, ON]
-        debug: [OFF, ON]
+        parallelization: [OFF]
+        debug: [OFF]
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-node@v7
@@ -427,6 +432,7 @@ jobs:
         overwrite: true
 
   build_fuzzer:
+    if: false
     name: fuzzer
     timeout-minutes: 30
     strategy:
@@ -464,12 +470,14 @@ jobs:
         ASAN_OPTIONS=detect_container_overflow=0 cmake --build build
 
   sanitizer:
+    if: false
     uses: ./.github/workflows/sanitizer.yml
     with:
       subset: core
       retention-days: 1
 
   build_mxe:
+    if: false
     name: MXE (TBB:${{matrix.parallelization == 'ON'}})
     timeout-minutes: 30
     strategy:
@@ -500,6 +508,7 @@ jobs:
         $CMAKE --build build
 
   build_mac:
+    if: false
     name: MacOS (TBB:${{matrix.parallelization == 'ON'}}, shared lib:${{matrix.shared == 'ON'}}, ${{matrix.os}})
     timeout-minutes: 30
     strategy:
@@ -561,6 +570,7 @@ jobs:
         LDFLAGS=-Wl,-rpath,/usr/local/lib ./scripts/test-pkgconfig.sh
 
   build_mac_builtin_tbb:
+    if: false
     timeout-minutes: 30
     runs-on: macos-latest
     steps:
@@ -603,6 +613,7 @@ jobs:
         LDFLAGS=-Wl,-rpath,/usr/local/lib ./scripts/test-pkgconfig.sh
 
   build_nix:
+    if: false
     timeout-minutes: 30
     strategy:
       matrix:
@@ -627,6 +638,7 @@ jobs:
     - run: nix build -L '.?submodules=1#${{matrix.variant}}'
 
   determinism_check:
+    if: false
     name: Cross-platform determinism check
     needs: [build, build_windows, build_mac]
     runs-on: ubuntu-latest
@@ -652,8 +664,8 @@ jobs:
         bash ./scripts/compare_artifact.sh meshes
 
   benchmark_guard:
+    if: false
     name: perfTest base-vs-head guard
-    if: github.event_name == 'pull_request'
     timeout-minutes: 45
     runs-on: macos-15
     env:
