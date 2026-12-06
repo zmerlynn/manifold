@@ -391,12 +391,28 @@ try {
     await waitForUrl(page, server.origin + target + `#v=${v}&${sharedPayload}`);
   }
 
+  // A name with nothing behind it here, such as another version's example,
+  // opens the last script instead, and is not saved.
+  await open(page, server.origin + v3 + '#No%20such%20example');
+  await page.waitForFunction(
+      () => document.querySelector('#current').textContent &&
+          !document.querySelector('#version').disabled,
+      {timeout: 60000});
+  if (await page.$eval('#current', current => current.textContent) ===
+      'No such example') {
+    throw new Error('a name with nothing behind it opened');
+  }
+
   // An unchanged example opens as that version's own example.
   await open(page, server.origin + v3 + '#Intro');
   await page.waitForFunction(
       () => document.querySelector('#current').textContent === 'Intro' &&
           !document.querySelector('#version').disabled,
       {timeout: 60000});
+  if (await page.evaluate(
+          () => localStorage.getItem('ManifoldCADNo such example')) != null) {
+    throw new Error('a name with nothing behind it was saved');
+  }
   await page.select('#version', 'alpha');
   await waitForUrl(page, server.origin + siteRoot + 'alpha/#Intro');
 

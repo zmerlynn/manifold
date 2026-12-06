@@ -875,7 +875,8 @@ async function createEditor() {
     fileDropdown.appendChild(button.parentElement);
   }
 
-  let currentName = currentFileElement.textContent;
+  const defaultName = currentFileElement.textContent;
+  let currentName = defaultName;
 
   for (let i = 0; i < window.localStorage.length; i++) {
     const key = nthKey(i);
@@ -895,24 +896,30 @@ async function createEditor() {
     console.log('Could not read the shared model from the URL.');
   }
 
+  // Every version shares one localStorage, and their examples differ, so a
+  // name may have nothing behind it here.
+  const known = name =>
+      exampleFunctions.get(name) != null || getScript(name) != null;
+  const startName = known(currentName) ? currentName : defaultName;
+
   if (fragment.length > 0) {
     const codeIdx = fragment.indexOf(CODE_START);
     if (codeIdx != -1) {
       autoExecute = true;
       const name = fragment.substring(0, codeIdx);
       const code = fragment.substring(codeIdx + CODE_START.length);
-      // A link to a script this page already has, as the version picker
-      // makes, opens that script rather than a copy.
-      switchTo(
-          getAllScripts()[name] === code ? name : newItem(code, name).name);
+      // A link to what this page shows under that name, as the version
+      // picker makes, opens it rather than a copy.
+      const shown = exampleFunctions.get(name) ?? getScript(name);
+      switchTo(shown === code ? name : newItem(code, name).name);
     } else {
       if (fragment != currentName) {
         autoExecute = true;
       }
-      switchTo(fragment);
+      switchTo(known(fragment) ? fragment : startName);
     }
   } else {
-    switchTo(currentName);
+    switchTo(startName);
   }
 
   if (manifoldInitialized) {
