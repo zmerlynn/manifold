@@ -262,6 +262,15 @@ try {
           sharedName + '<code>' + scripts[sharedName]) {
     throw new Error(`share wrote ${shared}`);
   }
+  // Share writes the link on the site root, whichever folder it runs in, and
+  // the root opens it.
+  if (shared.origin + shared.pathname !== server.origin + siteRoot) {
+    throw new Error(`share wrote ${shared}, not on the site root`);
+  }
+  await open(page, shared.href);
+  await page.waitForFunction(
+      name => document.querySelector('#current').textContent === name,
+      {timeout: 60000}, sharedName);
 
   const copiesOf = name => page.evaluate(
       name => Object.keys(localStorage)

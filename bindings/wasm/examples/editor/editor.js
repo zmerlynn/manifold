@@ -400,10 +400,11 @@ formatButton.onclick = () =>
     editor.trigger('ignored', 'editor.action.formatDocument');
 const scriptPayload = () => encodeURIComponent(
     currentFileElement.textContent + CODE_START + editor.getValue());
+// Links name their version only with v=, on the site root, which routes
+// them to the folder that serves it.
 shareButton.onclick = () => {
-  const url = new URL(window.location.toString());
-  url.hash = `#v=${shareVersion}&` + scriptPayload();
-  navigator.clipboard.writeText(url.toString());
+  navigator.clipboard.writeText(
+      new URL(`#v=${shareVersion}&` + scriptPayload(), siteRoot).href);
   console.log('Shareable link copied to clipboard!');
   console.log('Consider shortening this URL using tinyURL.com');
 };
