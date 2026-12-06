@@ -627,7 +627,9 @@ function addIcon(button) {
 function uniqueName(name) {
   let num = 1;
   let newName = name;
-  while (getScript(newName) != null || exampleFunctions.get(newName) != null) {
+  // 'safe' and 'currentName' share the script storage prefix.
+  while (getScript(newName) != null || exampleFunctions.get(newName) != null ||
+         newName === 'safe' || newName === 'currentName') {
     newName = name + ' ' + num++;
   }
   return newName;
