@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['org_0',['&lt;a href=&quot;https://manifoldcad.org&quot;&gt;ManifoldCAD.org&lt;/a&gt;',['../index.html#manifoldcadorg',1,'']]]
+  ['the_20author_0',['About the author',['../index.html#autotoc_md17',1,'']]]
 ];

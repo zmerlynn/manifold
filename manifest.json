@@ -10,20 +10,9 @@
       "src": "./icons/mengerSponge512.png",
       "type": "image/png",
       "sizes": "512x512"
-    },
-    {
-      "src": "./icons/mengerSpongeMaskable192.png",
-      "type": "image/png",
-      "sizes": "192x192",
-      "purpose": "maskable"
-    },
-    {
-      "src": "./icons/mengerSpongeMaskable512.png",
-      "type": "image/png",
-      "sizes": "512x512",
-      "purpose": "maskable"
     }
   ],
+  "id": "./",
   "start_url": "./",
   "background_color": "#FFFFFF",
   "display_override": [
@@ -45,7 +34,7 @@
   "protocol_handlers": [
     {
       "protocol": "web+manifoldcad",
-      "url": "./#open=%s"
+      "url": "./?open=%s"
     }
   ],
   "screenshots": [
@@ -58,7 +47,7 @@
     {
       "src": "./icons/manifoldCADonly.png",
       "type": "image/png",
-      "sizes": "824x1830",
+      "sizes": "2906x1980",
       "form_factor": "narrow"
     }
   ]
