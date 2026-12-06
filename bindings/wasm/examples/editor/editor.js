@@ -74,12 +74,9 @@ function deploymentFor(version) {
       siteRoot.href;
 }
 
-// A link runs here for this page's major, and for alpha on a prerelease page
-// or on alpha/, which holds a release build for a while after each release.
-// A prerelease page also runs links for its major.
+// A link runs here for this page's major, and for alpha on a prerelease page.
 const linkMatchesPage = linkVersion === pageMajor ||
-    (linkVersion === 'alpha' &&
-     (pagePrerelease != null || deploymentFor('alpha') === thisDeployment));
+    (linkVersion === 'alpha' && pagePrerelease != null);
 
 const poster = document.querySelector('#poster');
 const linkTarget =
@@ -92,21 +89,8 @@ const unknownVersion = linkVersion != null && !linkMatchesPage && !leaving;
 const bumped = linkVersion == null && fragment.includes(CODE_START) &&
     thisDeployment === siteRoot.href;
 if (leaving) {
-  // Another deployment may not be cached, so offline it waits for a
-  // connection, or for the user to try anyway.
-  const linkUrl = `${linkTarget}#v=${linkVersion}&${sharedPayload}`;
-  if (navigator.onLine) {
-    poster.textContent = `Opening in version ${linkVersion}...`;
-    window.location.replace(linkUrl);
-  } else {
-    const tryLink = document.createElement('a');
-    tryLink.href = linkUrl;
-    tryLink.textContent = 'Try now';
-    poster.replaceChildren(
-        `This link opens in version ${linkVersion} once you are online. `,
-        tryLink);
-    window.addEventListener('online', () => window.location.replace(linkUrl));
-  }
+  poster.textContent = `Opening in version ${linkVersion}...`;
+  window.location.replace(`${linkTarget}#v=${linkVersion}&${sharedPayload}`);
 } else if (unknownVersion) {
   // The script stays in the link, unsaved and not run.
   const editorLink = document.createElement('a');
@@ -133,19 +117,7 @@ if (leaving) {
       versionedLink.select();
     }
   };
-  // Offline, the first click waits for a connection and a second one tries
-  // anyway.
-  let waiting = false;
-  openButton.onclick = () => {
-    if (navigator.onLine || waiting) {
-      window.location.assign(v3Url);
-    } else {
-      waiting = true;
-      openButton.textContent = 'Offline: opens when connected, or click again';
-      window.addEventListener(
-          'online', () => window.location.assign(v3Url), {once: true});
-    }
-  };
+  openButton.onclick = () => window.location.assign(v3Url);
   document.querySelector('.page').inert = true;
   document.querySelector('#bumper').hidden = false;
   copyButton.focus();
