@@ -194,6 +194,13 @@ try {
           .version !== version) {
     throw new Error('version.json does not hold this build\'s version');
   }
+  // Another cache on the site, older than any deployment's, holds the root's
+  // version.json too. Offline, each worker answers from its own cache only.
+  await page.goto(server.origin + siteRoot + 'manifest.json');
+  await page.evaluate(async url => {
+    const other = await caches.open('other');
+    await other.put(url, new Response('{"version": "9.0.0"}'));
+  }, server.origin + siteRoot + 'version.json');
 
   // Each deployment loads only its own files, plus the root's version.json
   // (and the root worker's update checks), and its own worker controls its
@@ -248,11 +255,17 @@ try {
     throw new Error(`share wrote ${shared}`);
   }
 
-  const savedCopies = () => page.evaluate(
+  const copiesOf = name => page.evaluate(
       name => Object.keys(localStorage)
                   .filter(key => key.startsWith('ManifoldCAD' + name))
                   .length,
-      sharedName);
+      name);
+  const savedCopies = () => copiesOf(sharedName);
+  // A link this page has never seen, so opening it would save it.
+  const freshName = 'v=3&y = 50% &';
+  const fresh =
+      encodeURIComponent(freshName + '<code>' + scripts[sharedName]);
+  const freshCopies = () => copiesOf(freshName);
   const ranHere = name => page.waitForFunction(
       name => document.querySelector('#current').textContent === name &&
           document.querySelector('#viewer').src &&
@@ -288,7 +301,7 @@ try {
 
     // A v3 link runs here. The shared script is already here, so the link
     // opens it rather than a copy.
-    let copies = await savedCopies();
+    const copies = await savedCopies();
     await open(page, here + '#v=3&' + sharedPayload);
     await ranHere(sharedName);
     if (await savedCopies() !== copies) {
@@ -305,17 +318,17 @@ try {
             document.querySelector('#viewer').src &&
             !document.querySelector('#compile').classList.contains('cancel'),
         {timeout: 60000}, sharedName);
-    copies = await savedCopies();
 
+    // From here on the links carry a script this page has never seen.
     // A link for another version goes straight to its deployment with the
     // same hash, without saving the script here. The root takes a newer
     // major, and says so when it is not newer than the root either.
     for (const [v, target] of [['alpha', siteRoot + 'alpha/'], ['4', siteRoot]]) {
-      await open(page, here + `#v=${v}&${sharedPayload}`);
-      const url = server.origin + target + `#v=${v}&${sharedPayload}`;
+      await open(page, here + `#v=${v}&${fresh}`);
+      const url = server.origin + target + `#v=${v}&${fresh}`;
       await waitForUrl(page, url);
       if (target === siteRoot) await halted(url, v);
-      if (await savedCopies() !== copies) {
+      if (await freshCopies() !== 0) {
         throw new Error(`${deployment}: a v=${v} link saved its script here`);
       }
     }
@@ -323,26 +336,18 @@ try {
     // A version with no deployment stays put, without saving or running its
     // script.
     for (const v of ['3.0', '3.5', '2', '']) {
-      const url = here + `#v=${v}&${sharedPayload}`;
+      const url = here + `#v=${v}&${fresh}`;
       await open(page, url);
       await halted(url, v);
-      if (await savedCopies() !== copies) {
+      if (await freshCopies() !== 0) {
         throw new Error(`${deployment}: a v=${v} link saved its script here`);
       }
     }
   }
 
-  // A link without a version runs on v3/.
-  const oldLink = server.origin + v3 + '#' + sharedPayload;
-  let copies = await savedCopies();
-  await open(page, oldLink);
-  await ranHere(sharedName);
-  if (new URL(page.url()).pathname !== v3 || await savedCopies() !== copies) {
-    throw new Error('a link without a version did not run on v3/');
-  }
-  // On the root it waits on the bumper, which offers the link with v=3 and
-  // opens v3/ on a click.
-  const bumpedUrl = server.origin + siteRoot + '#' + sharedPayload;
+  // On the root, a link without a version waits on the bumper, which offers
+  // the link with v=3 and opens v3/ on a click. Nothing runs behind it.
+  const bumpedUrl = server.origin + siteRoot + '#' + fresh;
   await open(page, bumpedUrl);
   await page.waitForSelector('#bumper:not([hidden])', {timeout: 30000});
   if (!await page.evaluate(
@@ -351,16 +356,22 @@ try {
     throw new Error('bumper does not hold the focus');
   }
   const offered = await page.$eval('#bumper-link', input => input.value);
-  if (offered !== server.origin + siteRoot + '#v=3&' + sharedPayload) {
+  if (offered !== server.origin + siteRoot + '#v=3&' + fresh) {
     throw new Error(`bumper offered ${offered}`);
   }
   await new Promise(resolveWait => setTimeout(resolveWait, 2000));
-  if (page.url() !== bumpedUrl || await savedCopies() !== copies) {
+  if (page.url() !== bumpedUrl || await freshCopies() !== 0 ||
+      await page.$eval('#viewer', viewer => viewer.src)) {
     throw new Error('bumper did not wait for a click');
   }
+  // Off the root, such a link was made for v3 where it opens, so it runs.
+  const oldLink = server.origin + v3 + '#' + fresh;
   await page.click('#bumper-open');
   await waitForUrl(page, oldLink);
-  await ranHere(sharedName);
+  await ranHere(freshName);
+  if (await freshCopies() !== 1) {
+    throw new Error('a link without a version did not run on v3/');
+  }
 
   // Picking a version opens the current script there, as a link for that
   // version.

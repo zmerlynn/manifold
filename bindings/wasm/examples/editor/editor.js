@@ -49,12 +49,10 @@ try {
 }
 
 // A link names a major version, or `alpha` for a prerelease. Share writes
-// this page's. A prerelease page also runs links for its major.
+// this page's.
 const [pageCore, pagePrerelease] = __MANIFOLD_VERSION__.split('-');
 const pageMajor = pageCore.split('.')[0];
 const shareVersion = pagePrerelease ? 'alpha' : pageMajor;
-const linkMatchesPage = linkVersion === pageMajor ||
-    (linkVersion === 'alpha' && pagePrerelease != null);
 
 // The editor is deployed at the site root, at alpha/ and at v<major>/, and
 // older releases at vX.Y.Z/.
@@ -64,7 +62,6 @@ const siteRoot = new URL(
         './',
     window.location.href);
 const thisDeployment = new URL('./', window.location.href).href;
-const v3Deployment = new URL('v3/', siteRoot).href;
 
 // The folder that serves a version: alpha/, the site root for the newest
 // major, and v<major>/ for older ones, from 3 on. A major above this page's
@@ -77,15 +74,23 @@ function deploymentFor(version) {
       siteRoot.href;
 }
 
+// A link runs here for this page's major, and for alpha on a prerelease page
+// or on alpha/, which holds a release build for a while after each release.
+// A prerelease page also runs links for its major.
+const linkMatchesPage = linkVersion === pageMajor ||
+    (linkVersion === 'alpha' &&
+     (pagePrerelease != null || deploymentFor('alpha') === thisDeployment));
+
 const poster = document.querySelector('#poster');
 const linkTarget =
     linkVersion != null && !linkMatchesPage && deploymentFor(linkVersion);
 // A link whose deployment is this one has nowhere to go.
 const leaving = linkTarget && linkTarget !== thisDeployment;
 const unknownVersion = linkVersion != null && !linkMatchesPage && !leaving;
-// A link without a version is for v3, so v3/ runs it.
+// A link without a version was made on the deployment it names. On the site
+// root that was version 3.
 const bumped = linkVersion == null && fragment.includes(CODE_START) &&
-    thisDeployment !== v3Deployment;
+    thisDeployment === siteRoot.href;
 if (leaving) {
   // Another deployment may not be cached, so offline it waits for a
   // connection, or for the user to try anyway.
@@ -112,8 +117,9 @@ if (leaving) {
           linkVersion}", which is not available here yet. `,
       editorLink);
 } else if (bumped) {
-  // It opens on v3/ after a click, without a version. Back returns here.
-  const v3Url = v3Deployment + '#' + sharedPayload;
+  // A link without a version opens on v3 for now, after a click, without a
+  // version. Back returns here.
+  const v3Url = new URL('v3/#' + sharedPayload, siteRoot).href;
   const versionedLink = document.querySelector('#bumper-link');
   const copyButton = document.querySelector('#bumper-copy');
   const openButton = document.querySelector('#bumper-open');
@@ -162,9 +168,10 @@ if (navigator.serviceWorker) {
 
   if (window.caches) {
     window.caches.keys().then(keys => {
-      keys.filter(
-              key => key.startsWith('manifoldCAD-cache-') &&
-                  key !== 'manifoldCAD-cache-v4')
+      // Caches are keyed by deployment scope ('manifoldCAD-cache:'), and
+      // the service worker prunes its own. Anything left on the old
+      // 'manifoldCAD-cache-' scheme is dead and can go.
+      keys.filter(key => key.startsWith('manifoldCAD-cache-'))
           .forEach(key => window.caches.delete(key));
     });
   }
@@ -451,9 +458,11 @@ fetch(new URL('version.json', siteRoot))
     });
 versionPicker.onchange = () => {
   const version = versionPicker.value;
+  const target = deploymentFor(version);
   versionPicker.value = shareVersion;
-  window.location.assign(
-      `${deploymentFor(version)}#v=${version}&` + scriptPayload());
+  if (target !== thisDeployment) {
+    window.location.assign(`${target}#v=${version}&` + scriptPayload());
+  }
 };
 
 // File UI ------------------------------------------------------------
@@ -932,7 +941,10 @@ async function createEditor() {
   };
 };
 
-createEditor();
+// The picker carries the editor's script.
+createEditor().then(() => {
+  versionPicker.disabled = false;
+});
 
 async function initializeAutoTypings(showTypeIndicator) {
   const {AutoTypings, JsDelivrSourceResolver, LocalStorageCache} =

@@ -91,14 +91,16 @@ self.addEventListener('fetch', e => {
   }
 
   e.respondWith((async () => {
-    const cachedResponse = await caches.match(e.request);
+    // Only this deployment's cache: others hold their own copies of shared
+    // URLs such as the site root's version.json.
+    const cache = await caches.open(cacheName);
+    const cachedResponse = await cache.match(e.request);
 
     try {
       const response = await fetch(e.request);
 
       // Only cache successful basic and opaque responses.
       if (response.ok || response.type === 'opaque') {
-        const cache = await caches.open(cacheName);
         await cache.put(e.request, response.clone());
       }
 
