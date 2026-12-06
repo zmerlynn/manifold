@@ -416,6 +416,7 @@ try {
     const stayUrl = linkTo(`v=3&${fresh}`);
     await open(page, stayUrl);
     await page.removeScriptToEvaluateOnNewDocument(offline.identifier);
+    await page.waitForSelector('#poster a', {timeout: 30000});
     await new Promise(resolveWait => setTimeout(resolveWait, 2000));
     if (page.url() !== stayUrl ||
         await page.$eval('#poster a', link => link.href) !==
