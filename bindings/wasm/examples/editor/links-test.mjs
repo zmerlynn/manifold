@@ -221,7 +221,9 @@ try {
         {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.waitForFunction(
         worker => window.servedBy === worker &&
-            !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
+            !sessionStorage.getItem(
+                'manifoldcad-sw-controller-refresh:' +
+                new URL('./', location.href).href),
         {timeout: 30000},
         server.origin + deployment + 'service-worker.js');
     const outside = server.requests.filter(
@@ -389,6 +391,15 @@ try {
     await waitForUrl(page, server.origin + target + `#v=${v}&${sharedPayload}`);
   }
 
+  // An unchanged example opens as that version's own example.
+  await open(page, server.origin + v3 + '#Intro');
+  await page.waitForFunction(
+      () => document.querySelector('#current').textContent === 'Intro' &&
+          !document.querySelector('#version').disabled,
+      {timeout: 60000});
+  await page.select('#version', 'alpha');
+  await waitForUrl(page, server.origin + siteRoot + 'alpha/#Intro');
+
   // Offline, the picker keeps the root's last version.
   await open(page, server.origin + v3 + '#good');
   await pickerShows(page, 4);
@@ -408,7 +419,9 @@ try {
         {waitUntil: 'domcontentloaded', timeout: 30000});
     await visitor.waitForFunction(
         worker => window.servedBy === worker &&
-            !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
+            !sessionStorage.getItem(
+                'manifoldcad-sw-controller-refresh:' +
+                new URL('./', location.href).href),
         {timeout: 30000},
         server.origin + deployment + 'service-worker.js');
   }
