@@ -160,25 +160,28 @@ if (navigator.serviceWorker) {
     const serviceWorkerUrl =
         new URL('./service-worker.js', window.location.href);
     // The site root's worker also covers the other deployments, and serves
-    // one until its own worker is installed. Only the worker that served the
-    // page has its files cached.
-    const servedBy = navigator.serviceWorker.controller?.scriptURL;
+    // one until its own worker is installed. An older worker at the same URL
+    // may also serve a page until the new one takes over. Only the worker that
+    // served the page has its files cached, so the page reloads once under
+    // its own worker. The marker stops a reload loop in this tab.
+    const servedBy = navigator.serviceWorker.controller;
+    const key = 'manifoldcad-sw-controller-refresh:' + thisDeployment;
+    const reloadOnce = () => {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, '1');
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
     navigator.serviceWorker
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
           await navigator.serviceWorker.ready;
-          // One-time marker for this tab and deployment to avoid a reload
-          // loop.
-          const key = 'manifoldcad-sw-controller-refresh:' + thisDeployment;
-          if (servedBy !== serviceWorkerUrl.href) {
-            if (!window.sessionStorage.getItem(key)) {
-              window.sessionStorage.setItem(key, '1');
-              window.location.reload();
-              return;
-            }
-          } else {
-            window.sessionStorage.removeItem(key);
+          if (navigator.serviceWorker.controller !== servedBy ||
+              servedBy?.scriptURL !== serviceWorkerUrl.href) {
+            reloadOnce();
+            return;
           }
+          window.sessionStorage.removeItem(key);
           registration.update();
         })
         .catch(error => {

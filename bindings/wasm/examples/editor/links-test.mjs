@@ -47,6 +47,26 @@ const contentTypes = {
   '.wasm': 'application/wasm',
 };
 
+// Like the root's worker before versioned folders: it answers from the
+// cache first, from one cache shared by every folder.
+const olderWorker = `
+self.addEventListener('install', e => e.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(caches.match(e.request).then(cached => {
+    const fetched = fetch(e.request).then(async response => {
+      if (response.ok) {
+        const cache = await caches.open('manifoldCAD-cache-v4');
+        await cache.put(e.request, response.clone());
+      }
+      return response;
+    });
+    return cached || fetched;
+  }));
+});
+`;
+
 function startServer() {
   const sockets = new Set();
   const requests = [];
@@ -54,6 +74,8 @@ function startServer() {
   let rootVersion = 'own';
   // Offline, every request fails, or with 'stall' never gets an answer.
   let offline = false;
+  // Serves an older root worker at the same URL instead of the build's.
+  let oldRootWorker = false;
   const server = createServer(async (request, response) => {
     if (offline === 'stall') return;
     if (offline) {
@@ -66,6 +88,14 @@ function startServer() {
     const path = url.pathname.startsWith(siteRoot) ?
         url.pathname.slice((inV3 ? v3 : siteRoot).length) :
         null;
+    if (!inV3 && path === 'service-worker.js' && oldRootWorker) {
+      response.writeHead(200, {
+        'Cache-Control': 'no-cache',
+        'Content-Type': 'text/javascript',
+      });
+      response.end(olderWorker);
+      return;
+    }
     if (!inV3 && path === 'version.json' && rootVersion !== 'own') {
       if (rootVersion) {
         response.writeHead(200, {'Content-Type': 'application/json'});
@@ -110,6 +140,9 @@ function startServer() {
       },
       setOffline: value => {
         offline = value;
+      },
+      setOldRootWorker: value => {
+        oldRootWorker = value;
       },
       stop: () => new Promise(resolveStop => {
         for (const socket of sockets) socket.destroy();
@@ -480,6 +513,43 @@ try {
           !document.querySelector('#compile').classList.contains('cancel'),
       {timeout: 60000});
   await firstContext.close();
+  // A root last served by an older worker at the same URL works offline once
+  // this build's worker has taken over.
+  server.setOldRootWorker(true);
+  const oldContext = await browser.createBrowserContext();
+  const returning = await oldContext.newPage();
+  await returning.goto(
+      server.origin + siteRoot,
+      {waitUntil: 'domcontentloaded', timeout: 30000});
+  await returning.waitForFunction(
+      () => navigator.serviceWorker.controller &&
+          !document.querySelector('#version').disabled,
+      {timeout: 60000});
+  await returning.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await returning.waitForFunction(
+      () => !document.querySelector('#version').disabled, {timeout: 60000});
+  await new Promise(resolveWait => setTimeout(resolveWait, 3000));
+  server.setOldRootWorker(false);
+  await returning.reload({waitUntil: 'domcontentloaded', timeout: 30000});
+  await returning.waitForFunction(
+      async cacheName => (await caches.keys()).includes(cacheName) &&
+          !document.querySelector('#version').disabled,
+      {timeout: 60000}, `manifoldCAD-cache:${server.origin + siteRoot}:v5`);
+  await new Promise(resolveWait => setTimeout(resolveWait, 5000));
+  await returning.waitForFunction(
+      () => !document.querySelector('#version').disabled, {timeout: 60000});
+  await new Promise(resolveWait => setTimeout(resolveWait, 3000));
+  server.setOffline(true);
+  await returning.reload({waitUntil: 'domcontentloaded', timeout: 60000});
+  try {
+    await returning.waitForFunction(
+        () => !document.querySelector('#version').disabled, {timeout: 60000});
+  } catch {
+    throw new Error('the root failed offline after an older worker');
+  }
+  server.setOffline(false);
+  await oldContext.close();
+
   console.log('PASS versioned links, bumper, version picker and v3/ paths');
 } finally {
   await browser.close();
