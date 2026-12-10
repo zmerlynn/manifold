@@ -1,0 +1,30 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "wasm32",
+      "displayName": "wasm32-unknown-unknown",
+      "description": "Cross-compile to bare wasm32 using a wasm-capable LLVM",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/wasm32",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-wasm32.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "WASM_CXX_SHIM_BUILD_TESTS": "ON",
+        "WASM_CXX_SHIM_BUILD_MANIFOLD_LINK": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "wasm32", "configurePreset": "wasm32" }
+  ],
+  "testPresets": [
+    {
+      "name": "wasm32",
+      "configurePreset": "wasm32",
+      "output": { "outputOnFailure": true },
+      "execution": { "stopOnFailure": false, "noTestsAction": "error" }
+    }
+  ]
+}
