@@ -1180,7 +1180,7 @@ async function createEditor() {
     if (enhancementsStarted) return;
     enhancementsStarted = true;
     // Start downloads in background; don't block editor interactivity.
-    ensureEsbuildWasmPreloaded().catch(error => {
+    Promise.resolve().catch(error => {
       console.warn('Failed to preload esbuild.wasm:', error);
     });
     ensureMonacoContributionsLoaded().catch(error => {
