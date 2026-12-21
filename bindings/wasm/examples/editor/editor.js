@@ -114,6 +114,12 @@ if (navigator.serviceWorker) {
   // Read now: clients.claim() can give this page a controller while it
   // registers, though what it loaded so far did not go through the cache.
   const controlledAtStart = navigator.serviceWorker.controller != null;
+  console.log(`[probe] doc=${performance.timeOrigin} controlledAtStart=${
+      controlledAtStart}`);
+  navigator.serviceWorker.addEventListener(
+      'controllerchange',
+      () => console.log(
+          `[probe] doc=${performance.timeOrigin} controllerchange`));
   const params = new URLSearchParams(window.location.search);
   const disableServiceWorker = params.has('no-sw');
   const isLocalhost = window.location.hostname === 'localhost' ||
@@ -145,6 +151,10 @@ if (navigator.serviceWorker) {
         .register(serviceWorkerUrl, {scope: './', updateViaCache: 'none'})
         .then(async registration => {
           await navigator.serviceWorker.ready;
+          console.log(`[probe] doc=${performance.timeOrigin} ready controller=${
+              navigator.serviceWorker.controller != null} key=${
+              window.sessionStorage.getItem(
+                  'manifoldcad-sw-controller-refresh')}`);
           if (!controlledAtStart) {
             const key = 'manifoldcad-sw-controller-refresh';
             if (!window.sessionStorage.getItem(key)) {
@@ -153,7 +163,11 @@ if (navigator.serviceWorker) {
               // The reload can cut a run short with an error it did not
               // cause, so the reloaded page runs it again. The page keeps
               // running until it unloads, so a run can still start.
+              console.log(`[probe] doc=${
+                  performance.timeOrigin} reloading ran=${ranOnThisPage}`);
               window.addEventListener('pagehide', () => {
+                console.log(`[probe] doc=${
+                    performance.timeOrigin} pagehide ran=${ranOnThisPage}`);
                 if (ranOnThisPage) {
                   window.localStorage.setItem('ManifoldCADsafe', 'true');
                 }
@@ -1840,6 +1854,8 @@ function onWorkerMessage(e) {
     updateThreeMFButton();
 
   } else if (message?.type === 'error') {
+    console.log(`[probe] doc=${performance.timeOrigin} worker error ${
+        message.name}: ${message.message}`);
     // Clean up.
     setScript('safe', 'false');
     finishRun();
@@ -1927,6 +1943,8 @@ function onWorkerMessage(e) {
 
 async function run() {
   ranOnThisPage = true;
+  console.log(`[probe] doc=${performance.timeOrigin} run ${
+      currentFileElement.textContent}`);
   saveCurrent();
   setScript('safe', 'false');
   enableCancel();

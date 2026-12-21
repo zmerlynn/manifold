@@ -64,6 +64,12 @@ const contentTypes = {
   '.wasm': 'application/wasm',
 };
 
+const probeDir = process.env.PROBE_DIR;
+const probeStart = Date.now();
+const probeLog = [];
+const probe = (...parts) => probeLog.push(
+    `${((Date.now() - probeStart) / 1000).toFixed(3)} ${parts.join(' ')}`);
+
 const firstExampleOf = version =>
     `First ${version === 'alpha' ? version : 'v' + version}`;
 
@@ -75,6 +81,18 @@ function startServer() {
   let offline = false;
   let renamed = false;
   const server = createServer(async (request, response) => {
+    const started = Date.now();
+    probe('srv', 'req', request.method, request.url, `offline=${offline}`);
+    response.on(
+        'finish',
+        () => probe(
+            'srv', 'done', response.statusCode, request.url,
+            `${Date.now() - started}ms`));
+    response.on('close', () => {
+      if (!response.writableFinished) {
+        probe('srv', 'CLOSED-EARLY', request.url, `${Date.now() - started}ms`);
+      }
+    });
     if (offline === 'stall') return;
     if (offline === 'drop') {
       request.socket.destroy();
@@ -123,6 +141,7 @@ function startServer() {
     resolveServer({
       origin: `http://${host}:${server.address().port}`,
       setOffline: mode => {
+        probe('test', 'setOffline', mode);
         offline = mode;
       },
       renameMenus: on => {
@@ -277,13 +296,34 @@ const editorCode = page =>
 
 // Shown if the test fails.
 const pageLog = [];
+let pageCount = 0;
 
 async function newPage(context) {
   const page = await context.newPage();
   // Tall enough that the editor shows each Intro's import line.
   await page.setViewport({width: 1280, height: 1000});
-  page.on('pageerror', error => pageLog.push(String(error)));
-  page.on('console', message => pageLog.push(message.text()));
+  const id = `p${++pageCount}`;
+  page.on('pageerror', error => {
+    pageLog.push(String(error));
+    probe(id, 'pageerror', String(error));
+  });
+  page.on('console', message => {
+    pageLog.push(message.text());
+    probe(id, 'console', message.text());
+  });
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) probe(id, 'navigated', frame.url());
+  });
+  page.on(
+      'requestfailed',
+      request => probe(
+          id, 'requestfailed', request.url(), request.failure()?.errorText));
+  page.on('workercreated', worker => {
+    probe(id, 'workercreated', worker.url());
+    worker.on('console', message => probe(id, 'worker', message.text()));
+  });
+  page.on(
+      'workerdestroyed', worker => probe(id, 'workerdestroyed', worker.url()));
   await page.evaluateOnNewDocument(seed => {
     if (!localStorage.getItem('test-seeded')) {
       localStorage.setItem('test-seeded', '1');
@@ -310,12 +350,21 @@ async function newPage(context) {
 // Open the site in a new profile. The editor reloads itself once to come
 // under its service worker.
 async function firstVisit(page) {
+  probe('test', 'firstVisit start');
   await page.goto(site, {waitUntil: 'domcontentloaded', timeout: 30000});
   await page.waitForFunction(
       () => navigator.serviceWorker.controller &&
           !sessionStorage.getItem('manifoldcad-sw-controller-refresh'),
       {timeout: 30000});
+  probe(
+      'test', 'firstVisit controlled',
+      await page.evaluate(
+          () => `doc=${performance.timeOrigin} nav=${
+              performance.getEntriesByType('navigation')[0]?.type}`));
   await waitForEditor(page);
+  probe(
+      'test', 'firstVisit editor ready',
+      await page.evaluate(() => `doc=${performance.timeOrigin}`));
 }
 
 const server = await startServer();
@@ -329,8 +378,19 @@ const browser = await puppeteer.launch({
     '--disable-features=BackForwardCache',
     `--host-resolver-rules=MAP ${host} 127.0.0.1`,
     `--unsafely-treat-insecure-origin-as-secure=${server.origin}`,
+    ...(probeDir ? [`--log-net-log=${probeDir}/netlog.json`] : []),
   ],
 });
+browser.on('targetcreated', async target => {
+  probe('target', 'created', target.type(), target.url());
+  if (target.type() === 'service_worker') {
+    const worker = await target.worker().catch(() => null);
+    worker?.on('console', message => probe('sw', message.text()));
+  }
+});
+browser.on(
+    'targetdestroyed',
+    target => probe('target', 'destroyed', target.type(), target.url()));
 
 try {
   const page = await newPage(browser.defaultBrowserContext());
@@ -1133,8 +1193,9 @@ export default node;`);
   await choose(firstVisitor, 'legacy');
   const clickTrash = () => firstVisitor.evaluate(
       () => [...document.querySelectorAll('#fileDropdown .item')]
-                .find(item => item.querySelector('span')?.textContent ===
-                          'legacy')
+                .find(
+                    item =>
+                        item.querySelector('span')?.textContent === 'legacy')
                 .querySelector('.trash')
                 .click());
   await clickTrash();
@@ -1248,4 +1309,8 @@ export default node;`);
 } finally {
   await browser.close();
   await server.stop();
+  if (probeDir) {
+    const {writeFileSync} = await import('node:fs');
+    writeFileSync(`${probeDir}/events.txt`, probeLog.join('\n') + '\n');
+  }
 }

@@ -1,0 +1,77 @@
+name: Offline probe
+
+on:
+  push:
+    branches: [ offline-flake-probe ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Offline probe ${{ matrix.shard }}
+    timeout-minutes: 90
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: 'npm'
+        cache-dependency-path: bindings/**/package-lock.json
+    - name: Install apt packages
+      uses: awalsh128/cache-apt-pkgs-action@v2
+      with:
+        packages: cmake
+        version: 1
+    - name: Setup EMSDK
+      uses: mymindstorm/setup-emsdk@v16
+      with:
+        version: 5.0.2
+    - uses: ./.github/actions/git-clone
+      with:
+        name: tbb
+        url: https://github.com/oneapi-src/oneTBB.git
+        tag: v2022.3.0
+    - uses: ./.github/actions/git-clone
+      with:
+        name: gtest
+        url: https://github.com/google/googletest.git
+        tag: v1.17.0
+    - name: Build WASM
+      run: |
+        emcmake cmake \
+          -DCMAKE_BUILD_TYPE=MinSizeRel \
+          -DMANIFOLD_STRICT=ON \
+          -DMANIFOLD_PAR=OFF \
+          -DMANIFOLD_USE_BUILTIN_TBB=ON \
+          -DMANIFOLD_DEBUG=OFF \
+          -DMANIFOLD_ASSERT=OFF \
+          -DFETCHCONTENT_SOURCE_DIR_TBB=tbb \
+          -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=gtest \
+          . -B build
+        cd build
+        emmake make
+    - name: Build bindings and editor
+      run: |
+        cd bindings/wasm
+        npm ci
+        npm run build
+        npm run ci:editor
+        npm run build:editor
+    - name: Run the offline test repeatedly
+      run: |
+        cd bindings/wasm/examples/editor
+        bash ./probe-loop.sh 12 "$RUNNER_TEMP/probe"
+    - name: Upload probe results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: probe-${{ matrix.shard }}
+        path: ${{ runner.temp }}/probe/
+        retention-days: 14
