@@ -62,6 +62,7 @@ const shouldHandleRequest = request => {
   // Skip transient HTML proxy requests only.
   // Caching this can cause stale proxy-module lookup issues.
   if (url.searchParams.has('html-proxy')) return false;
+  if (url.pathname.endsWith('.wasm')) return false;
 
   return true;
 };
