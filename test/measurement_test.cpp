@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "../src/tri_dist.h"
+#include "b3_pose_families.h"
 #include "gtest/gtest.h"
 #include "manifold/manifold.h"
 #include "samples.h"
@@ -121,6 +122,45 @@ TEST(Measurement, RayCastAlongY) {
 TEST(Measurement, RayCastZeroLength) {
   Manifold cube = Manifold::Cube(vec3(1), true);
   EXPECT_EQ(cube.RayCast(vec3(0, 0, 0), vec3(0, 0, 0)).size(), 0);
+}
+
+// `R(x, y, z) = (x, 2 - y, 2 - z)` is a proper rotation that fixes this
+// triangulated cube. The centre ray is a transverse control. The edge ray
+// overlaps a positive-length source edge.
+//
+// `Manifold::RayCast` does not specify a ray that lies in the surface. The
+// adjacent `RayCastSilhouetteEdge` test is the strongest upstream contract for
+// this case: either zero or two hits is accepted, but never a singleton.
+// At landing this reading is frame-dependent, with two hits at home and zero
+// after `R`. That is deliberately documented rather than asserted. Equality
+// would invent a contract, while inequality would pin one permitted accident.
+TEST(Manifold, RayCastSurfaceOverlapIsUnspecifiedAcrossFrames) {
+  const Manifold part =
+      b3pose::ExactGridCube(1, 1.0, b3pose::kRotationInvariantDiagonals);
+  const mat3x4 rotation(vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0),
+                        vec3(0.0, 0.0, -1.0), vec3(0.0, 2.0, 2.0));
+  ASSERT_EQ(la::determinant(mat3(rotation)), 1.0);
+  const Manifold rotated = part.Transform(rotation);
+  EXPECT_EQ(part.BoundingBox().min, rotated.BoundingBox().min);
+  EXPECT_EQ(part.BoundingBox().max, rotated.BoundingBox().max);
+  EXPECT_EQ(part.NumTri(), rotated.NumTri());
+
+  const vec3 controlStart(-1.0, 1.0, 1.0);
+  const vec3 controlEnd(3.0, 1.0, 1.0);
+  ASSERT_EQ(part.RayCast(controlStart, controlEnd).size(), 2u);
+  ASSERT_EQ(rotated.RayCast(controlStart, controlEnd).size(), 2u);
+
+  const vec3 edgeStart(-1.0, 0.0, 0.0);
+  const vec3 edgeEnd(3.0, 0.0, 0.0);
+  const vec3 imageStart = la::mul(rotation, vec4(edgeStart, 1.0));
+  const vec3 imageEnd = la::mul(rotation, vec4(edgeEnd, 1.0));
+  const auto home = part.RayCast(edgeStart, edgeEnd);
+  const auto image = rotated.RayCast(imageStart, imageEnd);
+  const auto isOpenOrClosedPair = [](size_t n) { return n == 0 || n == 2; };
+  EXPECT_TRUE(isOpenOrClosedPair(home.size()))
+      << "an in-surface ray returned a singleton at home";
+  EXPECT_TRUE(isOpenOrClosedPair(image.size()))
+      << "an in-surface ray returned a singleton after R";
 }
 
 TEST(Measurement, RayCastWatertightVertex) {

@@ -147,7 +147,7 @@ struct TraceSegment {
   vec2 b;
   std::string kind;
   std::string source;
-  int mult = 0;
+  int64_t mult = 0;
   std::string label;
 };
 

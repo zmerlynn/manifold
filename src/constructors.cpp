@@ -626,6 +626,10 @@ std::vector<Manifold> Manifold::Decompose() const {
     }
   }
 
+  Vec<int> outputLabel(numVert);
+  for (int v = 0; v < numVert; ++v)
+    outputLabel[v] = outputByComponent[vertLabel[v]];
+
   std::vector<Manifold> meshes;
   meshes.reserve(numOutputs);
   for (int i = 0; i < numOutputs; ++i) {
@@ -635,41 +639,44 @@ std::vector<Manifold> Manifold::Decompose() const {
     }
 
     auto impl = std::make_shared<Impl>();
-    impl->relPrecision_ = pImpl_->relPrecision_;
-
-    Vec<int> vertNew2Old(numVert);
-    const int nVert = copy_if(countAt(0), countAt(numVert), vertNew2Old.begin(),
-                              [i, &vertLabel, &outputByComponent](int v) {
-                                return outputByComponent[vertLabel[v]] == i;
-                              }) -
-                      vertNew2Old.begin();
-    impl->vertPos_.resize(nVert);
-    impl->vertNormal_.resize(nVert);
-    vertNew2Old.resize(nVert);
-    gather(vertNew2Old.begin(), vertNew2Old.end(), pImpl_->vertPos_.begin(),
-           impl->vertPos_.begin());
-    gather(vertNew2Old.begin(), vertNew2Old.end(), pImpl_->vertNormal_.begin(),
-           impl->vertNormal_.begin());
-
-    Vec<int> faceNew2Old;
-    faceNew2Old.reserve(NumTri());
-    const auto& halfedge = pImpl_->halfedge_;
-    for (size_t face = 0; face < NumTri(); ++face) {
-      const int component =
-          vertLabel[halfedge.Start(static_cast<int>(3 * face))];
-      if (outputByComponent[component] == i) {
-        faceNew2Old.push_back(static_cast<int>(face));
-      }
-    }
-
-    if (faceNew2Old.empty()) continue;
-
-    impl->GatherFaces(*pImpl_, faceNew2Old);
-    impl->ReindexVerts(vertNew2Old, pImpl_->NumVert());
-    impl->CalculateBBox();
-    impl->SortGeometry();
+    if (!impl->GatherComponent(*pImpl_, outputLabel, i)) continue;
     meshes.push_back(Manifold(impl));
   }
   return meshes;
+}
+
+bool Manifold::Impl::GatherComponent(const Impl& old, const Vec<int>& vertLabel,
+                                     int label) {
+  Vec<int> faceNew2Old;
+  faceNew2Old.reserve(old.NumTri());
+  const auto& halfedge = old.halfedge_;
+  for (size_t face = 0; face < old.NumTri(); ++face) {
+    if (vertLabel[halfedge.Start(static_cast<int>(3 * face))] == label) {
+      faceNew2Old.push_back(static_cast<int>(face));
+    }
+  }
+
+  if (faceNew2Old.empty()) return false;
+  relPrecision_ = old.relPrecision_;
+
+  const int numVert = old.NumVert();
+  Vec<int> vertNew2Old(numVert);
+  const int nVert =
+      copy_if(countAt(0), countAt(numVert), vertNew2Old.begin(),
+              [label, &vertLabel](int v) { return vertLabel[v] == label; }) -
+      vertNew2Old.begin();
+  vertPos_.resize(nVert);
+  vertNormal_.resize(nVert);
+  vertNew2Old.resize(nVert);
+  gather(vertNew2Old.begin(), vertNew2Old.end(), old.vertPos_.begin(),
+         vertPos_.begin());
+  gather(vertNew2Old.begin(), vertNew2Old.end(), old.vertNormal_.begin(),
+         vertNormal_.begin());
+
+  GatherFaces(old, faceNew2Old);
+  ReindexVerts(vertNew2Old, old.NumVert());
+  CalculateBBox();
+  SortGeometry();
+  return true;
 }
 }  // namespace manifold

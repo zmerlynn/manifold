@@ -217,7 +217,8 @@ struct CreateRadixTree {
   }
 };
 
-template <typename F, const bool selfCollision, typename Recorder>
+template <typename F, const bool selfCollision, const bool upperTriangle,
+          typename Recorder>
 struct FindCollision {
   F& f;
   VecView<const InternalNode> internalNodes_;
@@ -256,7 +257,8 @@ struct FindCollision {
       if (hit0) {
         if (c0 < 0) {
           const int leafIdx = ~c0;
-          if (!selfCollision || leafIdx != queryIdx) {
+          if ((!selfCollision || leafIdx != queryIdx) &&
+              (!upperTriangle || queryIdx <= leafIdx)) {
             recorder.record(queryIdx, leafIdx, local);
           }
         } else {
@@ -268,7 +270,8 @@ struct FindCollision {
       if (hit1) {
         if (c1 < 0) {
           const int leafIdx = ~c1;
-          if (!selfCollision || leafIdx != queryIdx) {
+          if ((!selfCollision || leafIdx != queryIdx) &&
+              (!upperTriangle || queryIdx <= leafIdx)) {
             recorder.record(queryIdx, leafIdx, local);
           }
         } else {
@@ -282,6 +285,8 @@ struct FindCollision {
       } else {
         internal = trav0 ? c0 : c1;
         if (trav0 && trav1) {
+          DEBUG_ASSERT(top + 1 < 64, logicErr,
+                       "Collider traversal exceeds radix depth bound");
           stack[++top] = c1;
         }
       }
@@ -421,17 +426,19 @@ class Collider {
              });
   }
 
-  template <const bool selfCollision = false, typename F, typename Recorder>
+  template <const bool selfCollision = false, const bool upperTriangle = false,
+            typename F, typename Recorder>
   void Collisions(Recorder& recorder, F f, int n, bool parallel = true,
                   ExecutionContext::Impl* ctx = nullptr) const {
     ZoneScoped;
     using collider_internal::FindCollision;
     if (nodeParent_.empty()) return;
-    for_each_n(parallel ? autoPolicy(n, collider_internal::kSequentialThreshold)
-                        : ExecutionPolicy::Seq,
-               countAt(0), n, ctx,
-               FindCollision<decltype(f), selfCollision, Recorder>{
-                   f, internalNodes_, rootBox_, recorder});
+    for_each_n(
+        parallel ? autoPolicy(n, collider_internal::kSequentialThreshold)
+                 : ExecutionPolicy::Seq,
+        countAt(0), n, ctx,
+        FindCollision<decltype(f), selfCollision, upperTriangle, Recorder>{
+            f, internalNodes_, rootBox_, recorder});
   }
 
   // This function iterates over queriesIn and calls recorder.record(queryIdx,
@@ -449,6 +456,20 @@ class Collider {
                   ExecutionContext::Impl* ctx = nullptr) const {
     auto f = [queriesIn](const int i) { return queriesIn[i]; };
     Collisions<selfCollision>(recorder, f, queriesIn.size(), parallel, ctx);
+  }
+
+  // Traverses one box domain against itself, emitting each box-overlap pair
+  // exactly once as (i, j) with i <= j. The diagonal is retained. This is a
+  // broadphase only: callers must apply any source-incidence policy after
+  // nomination rather than suppressing shared vertices here.
+  template <typename Recorder>
+  void SelfCollisions(Recorder& recorder, const VecView<const Box>& boxes,
+                      bool parallel = true,
+                      ExecutionContext::Impl* ctx = nullptr) const {
+    DEBUG_ASSERT(boxes.size() == NumLeaves(), userErr,
+                 "self collision boxes must match collider leaves");
+    auto f = [boxes](const int i) { return boxes[i]; };
+    Collisions<false, true>(recorder, f, boxes.size(), parallel, ctx);
   }
 
   // record updates bestSquared with the closest leaf seen so far.

@@ -1,0 +1,2 @@
+# Deliberately invalid CTest regex used to prove the CTest zero-match guard.
+ctest	ctest-zero-match-proof	-	^DefinitelyNoSuchCTestName$	-	-	forbid	60

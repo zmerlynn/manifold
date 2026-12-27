@@ -38,6 +38,10 @@ std::string WindRuleName(WindRule rule) {
       return "EvenOdd";
     case WindRule::NonZero:
       return "NonZero";
+    case WindRule::SliceUp:
+      return "SliceUp";
+    case WindRule::SliceDown:
+      return "SliceDown";
   }
   return "Unknown";
 }

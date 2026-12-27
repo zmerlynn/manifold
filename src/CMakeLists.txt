@@ -20,6 +20,7 @@ set(
   boolean2_predicates.cpp
   boolean2_sweep.cpp
   boolean3.cpp
+  b3_cap_numeric.cpp
   boolean_result.cpp
   constructors.cpp
   convex_decomposition.cpp
@@ -32,6 +33,7 @@ set(
   impl.cpp
   manifold.cpp
   minkowski.cpp
+  overlap_per_plane.cpp
   polygon.cpp
   properties.cpp
   hull.cpp
@@ -50,6 +52,7 @@ set(
   boolean2.h
   boolean2_diagnostics.h
   boolean3.h
+  b3_cap.h
   collider.h
   csg_tree.h
   exact.h
@@ -60,6 +63,7 @@ set(
   mesh_fixes.h
   parallel.h
   polygon_internal.h
+  remove_overlaps3.h
   shared.h
   svd.h
   tree2d.h
@@ -83,6 +87,17 @@ target_link_libraries(
 )
 
 target_compile_options(manifold PRIVATE ${MANIFOLD_FLAGS})
+# Owner ruling 2026-08-03 (REWORK-IMPL-PLAN REVISION 1 item 10): a missing arm
+# in a switch over a closed enum fails the library build too. Its two original
+# justifications are both gone - CapS2ShadowDomainName went with the CAP
+# subsystem on 2026-08-06, and the rest of the b3 enums went with the b3
+# subsystem on 2026-08-07 - but the flag was never b3-specific: it is a ratchet
+# over every closed enum in the shipped library, boolean_result.cpp and
+# impl.cpp included. It stays on that ground and not on the old one.
+# Non-MSVC only, matching test/CMakeLists.txt.
+if(NOT MSVC)
+  target_compile_options(manifold PRIVATE -Werror=switch)
+endif()
 # make sure users use appropriate c++ standard when including our headers
 target_compile_features(manifold PUBLIC cxx_std_17)
 set(

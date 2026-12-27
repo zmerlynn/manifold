@@ -112,6 +112,10 @@ enum class Side : uint8_t { UNDER, OVER, ON, ENDS };
 // lone clockwise contour (w == -1) as well as a counter-clockwise one.
 // NonZero fills both signs at every nonzero magnitude.
 bool IsInside(WindRule rule, int64_t w) {
+  const auto above = [w] { return static_cast<int16_t>(w); };
+  const auto below = [&] {
+    return above() + static_cast<int16_t>((w - above()) >> 16);
+  };
   switch (rule) {
     case WindRule::Add:
       return w > 0;
@@ -121,6 +125,10 @@ bool IsInside(WindRule rule, int64_t w) {
       return w % 2 != 0;
     case WindRule::NonZero:
       return w != 0;
+    case WindRule::SliceUp:
+      return above() <= 0 && below() >= 1;
+    case WindRule::SliceDown:
+      return below() <= 0 && above() >= 1;
   }
   return false;
 }

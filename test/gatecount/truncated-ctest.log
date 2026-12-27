@@ -1,0 +1,7 @@
+Test project /tmp/example-build
+    Start 1: Boolean3ByteIdentity.CorpusBooleans
+1/3 Test #1: Boolean3ByteIdentity.CorpusBooleans ......   Passed    0.01 sec
+    Start 2: Boolean3ByteIdentity.SyntheticBooleans
+2/3 Test #2: Boolean3ByteIdentity.SyntheticBooleans ...   Passed    0.01 sec
+    Start 3: Boolean3ByteIdentity.WindingQuery
+3/3 Test #3: Boolean3ByteIdentity.WindingQuery ........   Passed    0.01 sec

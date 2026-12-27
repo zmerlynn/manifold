@@ -351,7 +351,7 @@ bool Manifold::Impl::Swappable(int edge) const {
           CCW(vp[2], vp[0], vp[3], epsilon_) > 0);
 }
 
-void Manifold::Impl::SwapEdge(int edge, double a) {
+void Manifold::Impl::SwapEdge(int edge, double a, bool splitIfEdgeExists) {
   Vec<TriRef>& triRef = meshRelation_.triRef;
 
   const int pair = halfedge_.Pair(edge);
@@ -393,6 +393,7 @@ void Manifold::Impl::SwapEdge(int edge, double a) {
   }
 
   // if the new edge already exists, duplicate the verts and split the mesh.
+  if (!splitIfEdgeExists) return;
   int current = halfedge_.Pair(tri1edge[0]);
   const int endVert = halfedge_.End(tri1edge[1]);
   while (current != tri0edge[1]) {

@@ -31,7 +31,9 @@
 #include <utility>
 #include <vector>
 
+#include "../src/collider.h"
 #include "../src/execution_impl.h"
+#include "../src/impl.h"
 #include "gtest/gtest.h"
 #include "manifold/cross_section.h"
 #include "test.h"
@@ -4380,4 +4382,86 @@ TEST(Manifold, RemoveDegeneratesSplitsAtNewVert) {
                       Manifold(mesh).WithPrecision(0.1).RemoveDegenerates());
   EXPECT_EQ(result.Status(), Manifold::Error::NoError);
   EXPECT_EQ(result.NumDegenerateTris(), 0);
+}
+
+// A tree of n leaves has 2n - 1 nodes, so a one-leaf tree has no internal node
+// and its root is the leaf itself. Reading the first internal node's box there
+// runs one element past the end of the node array - a heap buffer overflow that
+// Impl::SortGeometry hits for a single-triangle Impl, filling bBox_ with
+// whatever follows the allocation.
+TEST(Collider, SingleLeafBoundingBox) {
+  const Box leaf({-1.0, -2.0, -3.0}, {4.0, 5.0, 6.0});
+  const Vec<Box> leafBB(std::vector<Box>{leaf});
+  const Vec<uint32_t> leafMorton(std::vector<uint32_t>{0u});
+  const Collider collider(leafBB.cview(), leafMorton.cview());
+
+  EXPECT_EQ(collider.GetBoundingBox(), leaf);
+}
+
+// The neighbouring leaf counts, so the one-leaf answer is graded against a tree
+// that does have an internal root and against no tree at all.
+TEST(Collider, BoundingBoxOfOtherLeafCounts) {
+  EXPECT_EQ(Collider().GetBoundingBox(), Box());
+
+  const Box first({-1.0, -2.0, -3.0}, {0.0, 0.0, 0.0});
+  const Box second({0.0, 0.0, 0.0}, {4.0, 5.0, 6.0});
+  const Vec<Box> leafBB(std::vector<Box>{first, second});
+  const Vec<uint32_t> leafMorton(std::vector<uint32_t>{0u, 1u});
+  const Collider collider(leafBB.cview(), leafMorton.cview());
+
+  EXPECT_EQ(collider.GetBoundingBox(), first.Union(second));
+}
+
+// `ReorderHalfedges` step 2 re-derives every pair index after step 1 has
+// rotated halfedges inside each face. Two triangles over the same three verts
+// in opposite orientations: a closed, balanced complex whose first face has
+// its smallest start vertex in slot 2, so step 1 rotates it and step 2 has
+// real work to do. The answer is fixed by the construction, not re-derived
+// here - each halfedge pairs with the one running the other way.
+namespace {
+Manifold::Impl TwoOppositeTriangles() {
+  Manifold::Impl impl;
+  impl.halfedge_.resize(6);
+  // face 0: 1->2, 2->0, 0->1   face 1: 0->2, 2->1, 1->0
+  const int start[6] = {1, 2, 0, 0, 2, 1};
+  const int pair[6] = {4, 3, 5, 1, 0, 2};
+  for (int i = 0; i < 6; ++i) impl.halfedge_.Set(i, start[i], pair[i], 0);
+  return impl;
+}
+}  // namespace
+
+TEST(ReorderHalfedges, RederivesThePairAfterStep1Rotates) {
+  Manifold::Impl impl = TwoOppositeTriangles();
+  ASSERT_TRUE(impl.IsManifold());
+  impl.ReorderHalfedges();
+
+  // Step 1 put face 0's smallest start first, which moved every one of its
+  // halfedges; step 2 found all three twins in their new slots.
+  EXPECT_TRUE(impl.IsManifold());
+  const int expected[6] = {5, 4, 3, 2, 1, 0};
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(impl.halfedge_.Pair(i), expected[i]);
+}
+
+// THE SAME STEP, HANDED A MALFORMED COMPLEX. Halfedge 0 declares a pair in
+// face 1, but no halfedge of face 1 ends at vertex 0; halfedges 1 and 2 declare
+// no pair at all, and `-1 / 3 == 0` sent the search into face 0, where it found
+// a vertex match and paired them to a triangle they have nothing to do with.
+// Both arms used to write an index that looks like a pair: `Pair` became
+// {2, 0, 1, -1, -1, -1}, no longer a permutation, and `Impl::ForVert`'s fan
+// walk does not terminate on that. There is no pair to name here, so the
+// answer is the unpaired sentinel and `IsManifold` can still see the damage.
+TEST(ReorderHalfedges, DoesNotFabricateAPairWhenTheTwinIsNotFound) {
+  Manifold::Impl impl;
+  impl.halfedge_.resize(6);
+  const int start[6] = {0, 1, 2, 3, 4, 5};
+  const int pair[6] = {3, -1, -1, -1, -1, -1};
+  for (int i = 0; i < 6; ++i) impl.halfedge_.Set(i, start[i], pair[i], 0);
+
+#if defined(MANIFOLD_ASSERT) && defined(MANIFOLD_DEBUG)
+  EXPECT_THROW(impl.ReorderHalfedges(), topologyErr);
+#else
+  impl.ReorderHalfedges();
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(impl.halfedge_.Pair(i), -1);
+  EXPECT_FALSE(impl.IsManifold());
+#endif
 }

@@ -33,17 +33,39 @@
 namespace {
 using namespace manifold;
 
+/// True when no two of one face's halfedges leave the same vertex, so the
+/// boundary walk has nothing to choose and any successor policy agrees.
+/// MEASURED over the whole library suite (536 tests, Release + MANIFOLD_DEBUG
+/// + MANIFOLD_ASSERT): every face the two-operand boolean builds satisfies
+/// this, 0 exceptions - which is what entitles `FirstStoredSuccessor` to be
+/// the default. Only ever evaluated inside a DEBUG_ASSERT, so it costs
+/// nothing unless MANIFOLD_ASSERT is on, and it is INERT BY DEFAULT
+/// (MANIFOLD_ASSERT is off unless asked for).
+[[maybe_unused]] bool OneOutgoingPerVertex(
+    const VecView<const Halfedge>& faceHalfedge, int firstEdge, int lastEdge) {
+  std::unordered_set<int> seen;
+  for (int edge = firstEdge; edge < lastEdge; ++edge)
+    if (!seen.insert(faceHalfedge[edge].startVert).second) return false;
+  return true;
+}
+
 /**
  * Assembles the input list of Halfedges into loops, where each vert must be
  * referenced the same number of times as a startVert and endVert. Calls
  * onLoopStart() at the start of each loop and onEdge(startHalfedgeIdx + i) for
  * each halfedge i in loop order. Each loop starts at the unused halfedge with
  * the lowest startVert, and ties go to the lowest index.
+ *
+ * `successor` decides which halfedge continues the walk where several of them
+ * leave one vertex; see the policies in shared.h. Under FirstStoredSuccessor
+ * the walk takes the first unused one, and the `if constexpr` leaves no policy
+ * call in that instantiation.
  */
-template <typename OnLoopStart, typename OnEdge>
+template <class Successor, typename OnLoopStart, typename OnEdge>
 void AssembleHalfedgeLoops(VecView<Halfedge>::IterC start,
                            VecView<Halfedge>::IterC end,
                            const int startHalfedgeIdx,
+                           [[maybe_unused]] const Successor& successor,
                            OnLoopStart&& onLoopStart, OnEdge&& onEdge) {
   const size_t n = static_cast<size_t>(end - start);
   if (n == 0) return;
@@ -87,23 +109,45 @@ void AssembleHalfedgeLoops(VecView<Halfedge>::IterC start,
         [](const std::pair<int, int>& a, int v) { return a.first < v; });
     size_t idx = static_cast<size_t>(it - entries);
     while (idx < n && entries[idx].first == targetVert && used[idx]) ++idx;
-    DEBUG_ASSERT(idx < n && entries[idx].first == targetVert, topologyErr,
-                 "non-manifold edge");
+    if (idx == n || entries[idx].first != targetVert) {
+      // Nothing leaves this vertex, so the bag violates the precondition above
+      // and a producer is already wrong. The guard is a real branch because
+      // DEBUG_ASSERT is inert in a default build: it abandons the open chain
+      // as its own loop and restarts from whatever is left, which loses no
+      // halfedge and always ends.
+      DEBUG_ASSERT(Successor::kResolvesRepeatedVertices, topologyErr,
+                   "non-manifold edge");
+      used[firstUnused] = 1;
+      --remaining;
+      thisEdge = startEdge;
+      continue;
+    }
+    if constexpr (Successor::kResolvesRepeatedVertices) {
+      for (size_t i = idx + 1; i < n && entries[i].first == targetVert; ++i) {
+        if (!used[i] &&
+            successor.Precedes(entries[i].second, entries[idx].second, thisEdge,
+                               start))
+          idx = i;
+      }
+    }
     thisEdge = entries[idx].second;
     used[idx] = 1;
     --remaining;
   }
 }
 
+template <class Successor>
 PolygonsIdx AssembleAndProjectPolygons(VecView<Halfedge>::IterC start,
                                        VecView<Halfedge>::IterC end,
                                        const int startHalfedgeIdx,
+                                       const Successor& successor,
                                        const VecView<const Halfedge>& halfedge,
                                        const Vec<vec3>& vertPos,
                                        mat2x3 projection) {
   PolygonsIdx polygons;
   AssembleHalfedgeLoops(
-      start, end, startHalfedgeIdx, [&]() { polygons.emplace_back(); },
+      start, end, startHalfedgeIdx, successor,
+      [&]() { polygons.emplace_back(); },
       [&](int edge) {
         polygons.back().push_back(
             {projection * vertPos[halfedge[edge].startVert], edge});
@@ -212,6 +256,7 @@ namespace manifold {
  * represents the mesh as a set of triangles as usual. In this process the
  * faceNormal_ values are retained, repeated as necessary.
  */
+template <class Successor>
 void Manifold::Impl::Face2Tri(const Vec<int>& faceEdge,
                               const VecView<const Halfedge>& faceHalfedge,
                               const Vec<TriRef>& halfedgeRef, bool allowConvex,
@@ -227,14 +272,17 @@ void Manifold::Impl::Face2Tri(const Vec<int>& faceEdge,
   auto generalTriangulation = [&](int face) {
     const vec3 normal = faceNormal_[face];
     const mat2x3 projection = GetAxisAlignedProjection(normal);
+    const Successor successor(projection, vertPos_.cview());
     const PolygonsIdx polys = AssembleAndProjectPolygons(
         faceHalfedge.cbegin() + faceEdge[face],
-        faceHalfedge.cbegin() + faceEdge[face + 1], faceEdge[face],
+        faceHalfedge.cbegin() + faceEdge[face + 1], faceEdge[face], successor,
         faceHalfedge, vertPos_, projection);
     // Tie decisions can assemble a reversed face loop. Cleanup repairs most of
-    // these, so Boolean3::Result checks orientation after cleanup instead.
-    return TriangulateIdxHalfedges(polys, epsilon_, allowConvex,
-                                   triangulators.local(), /*checkCCW=*/false);
+    // these, so Boolean3::Result checks orientation after cleanup instead. The
+    // one-operand run has no such later check, so it keeps this one.
+    return TriangulateIdxHalfedges(
+        polys, epsilon_, allowConvex, triangulators.local(),
+        /*checkCCW=*/Successor::kResolvesRepeatedVertices);
   };
 
   auto outputFace = [&](int face, size_t firstTri,
@@ -244,6 +292,16 @@ void Manifold::Impl::Face2Tri(const Vec<int>& faceEdge,
     const int numEdge = lastEdge - firstEdge;
     if (numEdge == 0) return;
     DEBUG_ASSERT(numEdge >= 3, topologyErr, "face has less than three edges.");
+    // The default policy takes the first slot stored at a vertex, which is a
+    // policy only where the face's boundary meets each vertex once. State
+    // that instead of relying on it silently - it is what makes the shipped
+    // boolean's answer independent of the order its three producers happened
+    // to fill this face's slots.
+    DEBUG_ASSERT(Successor::kResolvesRepeatedVertices ||
+                     OneOutgoingPerVertex(faceHalfedge, firstEdge, lastEdge),
+                 topologyErr,
+                 "several halfedges leave one vertex of this face and the "
+                 "successor policy does not resolve it");
     const vec3 normal = faceNormal_[face];
     size_t numTri = numEdge - 2;
 
@@ -274,12 +332,13 @@ void Manifold::Impl::Face2Tri(const Vec<int>& faceEdge,
                    epsilon_) >= 0;
       };
 
+      const Successor successor(projection, vertPos_.cview());
       int quad[4];
       int quadLen = 0;
       int loopCount = 0;
       AssembleHalfedgeLoops(
           faceHalfedge.cbegin() + faceEdge[face],
-          faceHalfedge.cbegin() + faceEdge[face + 1], faceEdge[face],
+          faceHalfedge.cbegin() + faceEdge[face + 1], faceEdge[face], successor,
           [&]() { ++loopCount; },
           [&](int edge) {
             if (loopCount == 1 && quadLen < 4) quad[quadLen++] = edge;
@@ -406,6 +465,15 @@ void Manifold::Impl::Face2Tri(const Vec<int>& faceEdge,
   faceNormal_ = std::move(triNormal);
 }
 
+// The two policies, instantiated here so the body stays out of impl.h. The
+// first is the default and is every existing caller.
+template void Manifold::Impl::Face2Tri<FirstStoredSuccessor>(
+    const Vec<int>&, const VecView<const Halfedge>&, const Vec<TriRef>&, bool,
+    ExecutionContext::Impl*);
+template void Manifold::Impl::Face2Tri<RotationalSuccessor>(
+    const Vec<int>&, const VecView<const Halfedge>&, const Vec<TriRef>&, bool,
+    ExecutionContext::Impl*);
+
 Polygons Manifold::Impl::Slice(double height) const {
   Box plane = bBox_;
   plane.min.z = plane.max.z = height;
@@ -513,8 +581,11 @@ Polygons Manifold::Impl::Project() const {
       }
     }
   }
+  // Project's cusp walk keeps upstream's policy: this is a silhouette, not an
+  // output face, and nothing has asked it for a different successor.
+  const FirstStoredSuccessor successor(projection, vertPos_.cview());
   PolygonsIdx polysIndexed = AssembleAndProjectPolygons(
-      cusps.cbegin(), cusps.cend(), 0, cusps, vertPos_, projection);
+      cusps.cbegin(), cusps.cend(), 0, successor, cusps, vertPos_, projection);
 
   Polygons polys;
   for (const auto& poly : polysIndexed) {

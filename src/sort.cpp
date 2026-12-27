@@ -603,18 +603,44 @@ void Manifold::Impl::ReorderHalfedges(ExecutionContext::Impl* ctx) {
            });
   if (IsCancelled(ctx)) return;
   // step 2: fix paired halfedge
+  //
+  // Step 1 only rotated halfedges WITHIN each face, so a halfedge's pair is
+  // still in the face it was in - only its slot can have moved. Re-derive the
+  // slot by finding the halfedge of that face that ends where this one starts.
+  // On a well-formed complex that halfedge is the declared pair itself, so the
+  // search always succeeds.
+  //
+  // It can only fail if the complex we were handed is ALREADY malformed:
+  // either the halfedge has no declared pair, or the declared pair's face has
+  // no halfedge ending at our start vertex. In that case we cannot name a
+  // pair, so we write -1, which is what "no pair" means everywhere else here
+  // (Halfedges::resize fills with it, Face2Tri writes it for a boundary
+  // halfedge it could not match, and CheckHalfedges rejects it). This used to
+  // write oppositeFace * 3 - 1 instead, an index into the PREVIOUS face, which
+  // reads like a real pair and is not one: Pair stops being a permutation, and
+  // every vertex-fan walk that assumes it is one (ForVert) never comes back.
+  // A malformation you can detect is worth more than one you cannot.
   for_each(autoPolicy(halfedge_.size() / 3), countAt(0_uz),
            countAt(halfedge_.size() / 3), ctx, [this](size_t tri) {
              for (int i : {0, 1, 2}) {
                const int currIdx = tri * 3 + i;
                const int startVert = halfedge_.Start(currIdx);
                if (startVert < 0) return;
-               int oppositeFace = halfedge_.Pair(currIdx) / 3;
-               int index = -1;
-               for (int j : {0, 1, 2})
-                 if (startVert == halfedge_.End(oppositeFace * 3 + j))
-                   index = j;
-               halfedge_.SetPair(currIdx, oppositeFace * 3 + index);
+               const int declaredPair = halfedge_.Pair(currIdx);
+               int newPair = -1;
+               if (declaredPair >= 0) {
+                 const int oppositeFace = declaredPair / 3;
+                 for (int j : {0, 1, 2})
+                   if (startVert == halfedge_.End(oppositeFace * 3 + j))
+                     newPair = oppositeFace * 3 + j;
+               }
+               DEBUG_ASSERT(declaredPair >= 0, topologyErr,
+                            "ReorderHalfedges: halfedge has no pair to "
+                            "re-index");
+               DEBUG_ASSERT(newPair >= 0, topologyErr,
+                            "ReorderHalfedges: no halfedge of the paired face "
+                            "ends at this halfedge's start vertex");
+               halfedge_.SetPair(currIdx, newPair);
              }
            });
   if (IsCancelled(ctx)) return;

@@ -35,7 +35,7 @@ constexpr double kAlphaCoeff = 12.37;
 
 struct EdgeM {
   int v0, v1;
-  int mult = 1;
+  int64_t mult = 1;
 };
 using OutEdge = EdgeM;
 
@@ -87,7 +87,20 @@ enum class WindRule {
   Intersect,
   EvenOdd,
   NonZero,
+  // The part of a solid's boundary in one plane, for overlap_per_plane.cpp.
+  // The winding packs two counts, see PackCounts: `above`, the solid's winding
+  // just over the plane, and `faces`, the faces lying in the plane. SliceUp
+  // keeps what faces up: nothing above and something below. SliceDown keeps
+  // the reverse.
+  SliceUp,
+  SliceDown,
 };
+
+// `tag` reaches no fill rule. It keeps an edge whose two counts are 0 in the
+// arrangement, so that it still splits the edges it crosses.
+constexpr int64_t PackCounts(int above, int faces, int64_t tag = 0) {
+  return above + faces * (int64_t{1} << 16) + tag * (int64_t{1} << 32);
+}
 
 // Smith sweep-line arrangement + winding over the collapsed input edges: a
 // maintained-status Bentley-Ottmann sweep discovers all crossings and
@@ -120,6 +133,9 @@ std::pair<std::vector<vec2>, std::vector<EdgeM>> PolygonsToInput(
     const Polygons& polys);
 Polygons OutEdgesToPolygons(const std::vector<vec2>& verts,
                             const std::vector<OutEdge>& edges);
+// The same loops as indices into `verts`.
+std::vector<std::vector<int>> OutEdgesToLoops(
+    const std::vector<vec2>& verts, const std::vector<OutEdge>& edges);
 
 // Regularize one polygon set at machine-scale eps under `rule`, which decides
 // how the input's own winding is read: Positive (Add), EvenOdd, or NonZero.

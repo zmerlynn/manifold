@@ -1,0 +1,2 @@
+# Deliberately omits B3_SWEEP to prove the skip and completion guards.
+gtest	sweep-without-env-proof	test/b3_dyadic_dissect_test	DyadicFirst.Sweep	-	SWEEP TOTAL measured 2156 ok of 2676 | ledger 2156 ok of 2676 | AGREES	forbid	60

@@ -1,0 +1,2 @@
+# Deliberately reads a CTest-looking log with no final summary.
+ctest-log	truncated-ctest-proof	test/gatecount/truncated-ctest.log	^Boolean3ByteIdentity\.	-	-	forbid	-

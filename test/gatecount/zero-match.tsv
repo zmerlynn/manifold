@@ -1,0 +1,2 @@
+# Deliberately invalid filter used to prove the zero-match guard.
+gtest	zero-match-proof	test/b3_samefacing_dissect_test	DefinitelyNoSuchSuite.DefinitelyNoSuchTest	-	-	forbid	60

@@ -114,19 +114,14 @@ bool CcwTurnLess(vec2 ref, vec2 a, int edgeA, vec2 b, int edgeB) {
   return edgeA < edgeB;
 }
 
-void PushLoopIfNondegenerate(const std::vector<vec2>& verts, const int* begin,
-                             const int* end, Polygons& polys) {
-  if (end - begin >= 3) {
-    SimplePolygon loop;
-    loop.reserve(end - begin);
-    for (const int* v = begin; v != end; ++v) loop.push_back(verts[*v]);
-    polys.push_back(std::move(loop));
-  }
+void PushLoopIfNondegenerate(const int* begin, const int* end,
+                             std::vector<std::vector<int>>& loops) {
+  if (end - begin >= 3) loops.emplace_back(begin, end);
 }
 
 // loopVerts is a scratch buffer, consumed.
-void PushSimpleLoops(const std::vector<vec2>& verts,
-                     std::vector<int>& loopVerts, Polygons& polys,
+void PushSimpleLoops(std::vector<int>& loopVerts,
+                     std::vector<std::vector<int>>& loops,
                      std::vector<int>& positions) {
   // positions is a shared scratch buffer mapping vertex IDs to active-path
   // indices, or -1 if absent.
@@ -140,16 +135,16 @@ void PushSimpleLoops(const std::vector<vec2>& verts,
       loopVerts[size++] = vertex;
       continue;
     }
-    PushLoopIfNondegenerate(verts, loopVerts.data() + previous,
-                            loopVerts.data() + size, polys);
+    PushLoopIfNondegenerate(loopVerts.data() + previous,
+                            loopVerts.data() + size, loops);
     for (size_t i = previous + 1; i < size; ++i) positions[loopVerts[i]] = -1;
     size = previous + 1;
   }
   loopVerts.resize(size);
   // Reset remaining entries to empty the shared table for the next contour.
   for (int vertex : loopVerts) positions[vertex] = -1;
-  PushLoopIfNondegenerate(verts, loopVerts.data(),
-                          loopVerts.data() + loopVerts.size(), polys);
+  PushLoopIfNondegenerate(loopVerts.data(),
+                          loopVerts.data() + loopVerts.size(), loops);
 }
 
 void AppendInput(const Polygons& polys, int mult, std::vector<vec2>& verts,
@@ -201,6 +196,17 @@ std::pair<std::vector<vec2>, std::vector<EdgeM>> PolygonsToInput(
 // Walk retained directed sub-edges into regularized polygon loops.
 Polygons OutEdgesToPolygons(const std::vector<vec2>& verts,
                             const std::vector<OutEdge>& edges) {
+  Polygons polys;
+  for (const std::vector<int>& loop : OutEdgesToLoops(verts, edges)) {
+    SimplePolygon& poly = polys.emplace_back();
+    poly.reserve(loop.size());
+    for (const int v : loop) poly.push_back(verts[v]);
+  }
+  return polys;
+}
+
+std::vector<std::vector<int>> OutEdgesToLoops(
+    const std::vector<vec2>& verts, const std::vector<OutEdge>& edges) {
   const int nE = static_cast<int>(edges.size());
   const int nV = static_cast<int>(verts.size());
   // Per-vertex outgoing edges in increasing edge index; the next-pointer loop
@@ -210,7 +216,7 @@ Polygons OutEdgesToPolygons(const std::vector<vec2>& verts,
   });
   std::vector<bool> visited(nE, false);
   std::vector<int> positions(verts.size(), -1);
-  Polygons polys;
+  std::vector<std::vector<int>> loops;
   std::vector<int> loopVerts;
   for (int start = 0; start < nE; ++start) {
     if (visited[start]) continue;
@@ -263,10 +269,10 @@ Polygons OutEdgesToPolygons(const std::vector<vec2>& verts,
       continue;
     }
     if (loopVerts.size() >= 3) {
-      PushSimpleLoops(verts, loopVerts, polys, positions);
+      PushSimpleLoops(loopVerts, loops, positions);
     }
   }
-  return polys;
+  return loops;
 }
 
 // Apply a winding rule to one polygon set, regularizing it at machine-scale eps

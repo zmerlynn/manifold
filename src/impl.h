@@ -92,6 +92,11 @@ struct Manifold::Impl {
                       std::function<void(VecView<const vec3>, VecView<double>)>
                           batchSdf = nullptr);
 
+  // `const` because the walk READS the fan and hands each halfedge to `func`;
+  // it writes nothing through `this`. A caller's lambda that mutates an `Impl`
+  // captured it in its own scope and is unaffected, which is why widening this
+  // changes no existing caller. It is widened so a `const Manifold::Impl&`
+  // holder can walk a fan without a third open-coded copy of the loop.
   template <typename F>
   inline void ForVert(int halfedge, F func) const;
 
@@ -191,9 +196,22 @@ struct Manifold::Impl {
                    ExecutionContext::Impl* ctx = nullptr);
   void GatherFaces(const Impl& old, const Vec<int>& faceNew2Old,
                    ExecutionContext::Impl* ctx = nullptr);
+  // constructors.cpp - one connected component of `old`: every vertex whose
+  // `vertLabel` is `label` and every face starting at one, with relation,
+  // properties and normals carried over. False, with `*this` untouched, when
+  // no face carries the label. The body of `Manifold::Decompose`, which calls
+  // it.
+  bool GatherComponent(const Impl& old, const Vec<int>& vertLabel, int label);
   void ReorderHalfedges(ExecutionContext::Impl* ctx = nullptr);
 
   // face_op.cpp
+  //
+  // `Successor` decides which halfedge continues a face's boundary walk where
+  // several of them leave one vertex - a situation the two-operand boolean
+  // cannot reach and a one-operand run reaches routinely. The default is
+  // upstream's own behaviour, so every existing call site is unchanged; the
+  // instantiations live in face_op.cpp.
+  template <class Successor = FirstStoredSuccessor>
   void Face2Tri(const Vec<int>& faceEdge, const VecView<const Halfedge>&,
                 const Vec<TriRef>& halfedgeRef, bool allowConvex = false,
                 ExecutionContext::Impl* ctx = nullptr);
@@ -230,7 +248,12 @@ struct Manifold::Impl {
   bool Continuous(int edge) const;
   bool Swappable(int edge) const;
   bool Colinear(int edge) const;
-  void SwapEdge(int edge, double a);
+  // `splitIfEdgeExists` false leaves a new edge whose two vertices already
+  // carry another edge as a second edge on them, for a caller whose mesh may
+  // hold two (the one-part partial fuse in `boolean_result.cpp`, which flips
+  // inside one sheet of an exactly coincident pair). True, the default, is
+  // upstream's behaviour.
+  void SwapEdge(int edge, double a, bool splitIfEdgeExists = true);
   bool IsDuplicated(int edge) const;
   void DedupeEdge(int edge);
   void CollapseDegenerate(int edge, Vec<int>& scratch);
@@ -284,8 +307,10 @@ struct Manifold::Impl {
                 ExecutionContext::Impl* ctx);
 
   // sweep.cpp
-  Impl Sweep(const std::vector<mat3x4>& path,
-             ExecutionContext::Impl* ctx) const;
+  // PROTOTYPE (overlap removal): without the outward move the result is the
+  // input's own solid on the grid.
+  Impl Sweep(const std::vector<mat3x4>& path, ExecutionContext::Impl* ctx,
+             bool isMoved = true) const;
 };
 
 extern Mutex dump_lock;
