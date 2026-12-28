@@ -1129,9 +1129,63 @@ class Arrangement {
           box[i].min -= vec3(e);
           box[i].max += vec3(e);
         });
-    AddAll(refs_.size(), 64, [&](size_t i, Added& added) {
-      for (size_t j = i + 1;
-           j < refs_.size() && refs_[j].facet == refs_[i].facet; ++j)
+    // In a facet with many refs, sort them along the widest axis of the facet
+    // and look only at those that overlap there. Otherwise every pair of them
+    // is tested, which is slow where many facets cross one large one.
+    constexpr size_t kMinSweep = 32;
+    const size_t n = refs_.size();
+    std::vector<std::pair<size_t, size_t>> runs;
+    Vec<char> isSwept(n, false);
+    for (size_t b = 0; b < n;) {
+      size_t e = b + 1;
+      while (e < n && refs_[e].facet == refs_[b].facet) ++e;
+      if (e - b >= kMinSweep) {
+        runs.push_back({b, e});
+        std::fill(isSwept.begin() + b, isSwept.begin() + e, true);
+      }
+      b = e;
+    }
+    std::vector<std::vector<IntPair>> found(runs.size());
+    for_each_n(
+        autoPolicy(runs.size(), 1), countAt(0_uz), runs.size(), [&](size_t r) {
+          const size_t b = runs[r].first, e = runs[r].second;
+          Box all;
+          for (size_t i = b; i < e; ++i) all = all.Union(box[i]);
+          const vec3 size = all.Size();
+          const int axis = size.x >= size.y && size.x >= size.z ? 0
+                           : size.y >= size.z                   ? 1
+                                                                : 2;
+          std::vector<int> sorted(e - b);
+          std::iota(sorted.begin(), sorted.end(), static_cast<int>(b));
+          std::sort(sorted.begin(), sorted.end(), [&](int p, int q) {
+            return box[p].min[axis] != box[q].min[axis]
+                       ? box[p].min[axis] < box[q].min[axis]
+                       : p < q;
+          });
+          std::vector<IntPair>& out = found[r];
+          for (size_t p = 0; p < sorted.size(); ++p) {
+            const Box& a = box[sorted[p]];
+            for (size_t q = p + 1;
+                 q < sorted.size() && box[sorted[q]].min[axis] <= a.max[axis];
+                 ++q)
+              if (a.DoesOverlap(box[sorted[q]]))
+                out.push_back(std::minmax(sorted[p], sorted[q]));
+          }
+          // The same order as without the sweep.
+          std::sort(out.begin(), out.end());
+        });
+    std::vector<IntPair> pairs;
+    for (const auto& part : found)
+      pairs.insert(pairs.end(), part.begin(), part.end());
+    AddAll(n, 64, [&](size_t i, Added& added) {
+      if (isSwept[i]) {
+        auto p = std::lower_bound(pairs.begin(), pairs.end(),
+                                  IntPair(static_cast<int>(i), 0));
+        for (; p != pairs.end() && p->first == static_cast<int>(i); ++p)
+          CrossRefs(refs_[i], refs_[p->second], added);
+        return;
+      }
+      for (size_t j = i + 1; j < n && refs_[j].facet == refs_[i].facet; ++j)
         if (box[i].DoesOverlap(box[j])) CrossRefs(refs_[i], refs_[j], added);
     });
   }
