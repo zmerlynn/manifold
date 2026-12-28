@@ -79,6 +79,14 @@ else()
   gtest_discover_tests(manifold_test)
 endif()
 
+# A standalone fuzzer for RemoveOverlaps, see the top of overlap_fuzz.cpp.
+# It needs fork and GCC's quad precision.
+if(UNIX AND NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  add_executable(overlap_fuzz overlap_fuzz.cpp)
+  target_link_libraries(overlap_fuzz PRIVATE manifold quadmath)
+  target_compile_options(overlap_fuzz PRIVATE ${MANIFOLD_FLAGS})
+endif()
+
 if(MANIFOLD_FUZZ)
   fuzztest_setup_fuzzing_flags()
   add_executable(polygon_fuzz polygon_fuzz.cpp)
