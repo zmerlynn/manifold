@@ -39,6 +39,16 @@ struct PathImpl {
   // sweep, as after a transform.
   const double eps_;
 };
+}  // namespace manifold
+
+namespace {
+
+bool AllFinite(const mat2x3& m) {
+  for (const int c : {0, 1, 2}) {
+    if (!la::all(la::isfinite(m[c]))) return false;
+  }
+  return true;
+}
 
 // Signed crossings of the ray from p towards +x.
 int PointWinding(vec2 p, const Polygons& paths) {
@@ -53,17 +63,6 @@ int PointWinding(vec2 p, const Polygons& paths) {
     }
   }
   return winding;
-}
-
-}  // namespace manifold
-
-namespace {
-
-bool AllFinite(const mat2x3& m) {
-  for (const int c : {0, 1, 2}) {
-    if (!la::all(la::isfinite(m[c]))) return false;
-  }
-  return true;
 }
 
 Polygons TransformPolygons(const Polygons& paths, const mat2x3& transform) {

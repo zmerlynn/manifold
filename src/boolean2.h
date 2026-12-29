@@ -41,7 +41,6 @@ using OutEdge = EdgeM;
 
 double SignedArea(const SimplePolygon& loop);
 double TotalSignedArea(const Polygons& polys);
-int PointWinding(vec2 p, const Polygons& paths);
 double EpsilonFromScale(double L, int k_budget = 1000);
 double Coord(vec2 p, int axis);
 
@@ -88,13 +87,7 @@ enum class WindRule {
   Intersect,
   EvenOdd,
   NonZero,
-  // Of two inputs, the second with multiplicity kSecondMult, where only the
-  // first is, only the second, or both. The arrangement is the same for all.
-  OnlyFirst,
-  OnlySecond,
-  Both,
 };
-inline constexpr int kSecondMult = 1 << 16;
 
 // Smith sweep-line arrangement + winding over the collapsed input edges: a
 // maintained-status Bentley-Ottmann sweep discovers all crossings and
