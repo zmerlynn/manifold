@@ -668,10 +668,10 @@ class Lofter {
     const int width = m + 1;
     std::vector<double> sum((n + 1) * width, kInf);
     std::vector<uint8_t> last(sum.size());
-    std::vector<double> far(n * m);
+    std::vector<double> apart(n * m);
     for (int i = 0; i < n; ++i)
       for (int j = 0; j < m; ++j) {
-        double& x = far[i * m + j];
+        double& x = apart[i * m + j];
         x = kWeight * la::length2(p[i] - q[j]) / 4;
         for (const vec4& v : avoid) {
           const double off = 10 * std::max(la::length2(p[i] - vec2(v.x, v.y)),
@@ -689,8 +689,8 @@ class Lofter {
           const double length = la::length(a) + la::length(b);
           const double cost = length > 0
                                   ? la::length2(a - b) / length +
-                                        length * (far[i0 % n * m + j0 % m] +
-                                                  far[i % n * m + j % m])
+                                        length * (apart[i0 % n * m + j0 % m] +
+                                                  apart[i % n * m + j % m])
                                   : 0;
           const double all = sum[i0 * width + j0] + cost;
           if (all >= sum[i * width + j]) continue;
