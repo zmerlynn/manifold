@@ -609,13 +609,12 @@ class Lofter {
 
   // The cheapest path around both outlines from the first point of each. A step
   // along one or both of them costs what they differ in direction and length,
-  // how far they are apart, and the area of the side.
+  // and how far they are apart.
   // avoid: places in both outlines that shouldn't be pairs
   static double FindPath(const SimplePolygon& p, const SimplePolygon& q,
                          const std::vector<vec4>& avoid,
                          std::vector<ivec2>& path) {
     constexpr ivec2 kSteps[] = {{1, 1}, {1, 0}, {0, 1}};
-    constexpr double kHeight = 0.1;  // between the planes, for the area
     const int n = p.size(), m = q.size();
     const int width = m + 1;
     std::vector<double> sum((n + 1) * width, kInf);
@@ -637,19 +636,12 @@ class Lofter {
         for (const int s : {0, 1, 2}) {
           const int i0 = i - kSteps[s][0], j0 = j - kSteps[s][1];
           if (i0 < 0 || j0 < 0) continue;
-          const vec2 u = p[i0 % n], v = q[j0 % m];
-          const vec2 u1 = p[i % n], v1 = q[j % m];
-          const vec2 a = u1 - u, b = v1 - v, up = (v + v1 - u - u1) / 2.0;
-          const double lengthA = la::length(a), lengthB = la::length(b);
-          const double length = lengthA + lengthB;
-          const double area =
-              la::length(vec2(lengthA * kHeight, la::cross(a, up))) +
-              la::length(vec2(lengthB * kHeight, la::cross(b, up)));
+          const vec2 a = p[i % n] - p[i0 % n], b = q[j % m] - q[j0 % m];
+          const double length = la::length(a) + la::length(b);
           const double cost = length > 0
                                   ? la::length2(a - b) / length +
                                         length * (far[i0 % n * m + j0 % m] +
-                                                  far[i % n * m + j % m]) +
-                                        (area - length * kHeight) / 2
+                                                  far[i % n * m + j % m])
                                   : 0;
           const double all = sum[i0 * width + j0] + cost;
           if (all >= sum[i * width + j]) continue;
@@ -821,6 +813,11 @@ class Lofter {
       std::swap(band.ends[0], band.ends[1]);
       Flip(band.tris);
       return band;
+    }
+    std::vector<Band> same;
+    if (JoinSame({{a}, {b}}, same)) {
+      Solidify(same[0]);
+      return same[0];
     }
     const Outline1D along[2] = {Outline1D(a), Outline1D(b)};
     Band best;
