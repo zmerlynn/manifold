@@ -19,33 +19,30 @@
 #include "boolean2.h"
 #include "manifold/polygon.h"
 
-// A loft is made of steps, each from one profile to the next. There are two
-// ways to make a step:
+// A loft is made of steps, each from one profile to the next. A step pairs up
+// the outlines of both profiles, and connects the points of each pair with
+// triangles, by the cheapest path around both. This path comes from dynamic
+// programming, like in Fuchs, Kedem and Uselton, "Optimal surface
+// reconstruction from planar contours" (1977). An outline that becomes several
+// ones is connected to each of them, and one without a partner ends in a tip on
+// the way.
 //
-// AddPairs() connects each outline with one of the other profile, if both have
-// as many parts. Holes that are left over end in a tip on the way. All points
-// get a partner by dynamic programming, like in Fuchs, Kedem and Uselton,
-// "Optimal surface reconstruction from planar contours" (1977).
-//
-// AddHulls() is for all others, and for sides that would cross. It splits both
-// profiles into convex pieces, and makes the hull of each piece and the one
-// that it shares the most area with in the other profile.
-//
-// Steps that cross each other are fine: the solid is where all of them together
-// wind around a point more than zero times, like in Sweep.
+// These surfaces are closed, but they can cross themselves and each other. The
+// solid is where they wind around a point more than zero times, like in Sweep.
 
 namespace {
 using namespace manifold;
 using namespace manifold::arrangement;
 
-// An outline, or a convex piece of a profile. Its center and mean distance from
-// there are averages along its edges, so they don't depend on how finely it's
-// divided.
+// An outline. Its center and mean distance from there are averages along its
+// edges, so they don't depend on how finely it's divided.
 struct Contour {
   SimplePolygon points;
   std::vector<int> verts;
   vec2 center = vec2(0.0);
   double radius = 0;
+  // How many outlines are around it: even for parts, and odd for holes
+  int depth = 0;
 
   void Measure() {
     double length = 0, sumSq = 0;
@@ -138,6 +135,7 @@ class Lofter {
         }
         out.back().Measure();
       }
+      SetDepth(out);
       profiles_.push_back(out);
     }
     epsilon_ = Impl().relPrecision_ * box_.Scale();
@@ -157,26 +155,43 @@ class Lofter {
       if (!profiles_[k].empty() && !profiles_[k + 1].empty() &&
           !AddStep(k, solids))
         return false;
-    if (tris_.empty()) return true;
-    const Impl none;
-    Impl out;
-    Winding(none, pos_, tris_).Run(out);
-    solids.push_back(Manifold::FromImpl(std::make_shared<Impl>(out)));
+    AddSolid(tris_, solids);
     return true;
   }
 
  private:
-  // How much of the volume of a step can be where its sides cross
-  static constexpr double kCrossing = 0.01;
-  // The thickness of the layers that connect hulls, as a part of the step
-  static constexpr double kLayer = 0.05;
-
   const std::vector<mat3x4>& poses_;
   std::vector<Profile> profiles_;
   std::vector<vec3> pos_;
-  std::vector<ivec3> tris_;
+  std::vector<ivec3> tris_;  // of all steps that have only one partner for each
   Box box_;
   double epsilon_;
+
+  static void SetDepth(Profile& profile) {
+    for (Contour& c : profile) {
+      const double area = std::abs(SignedArea(c.points));
+      const bool isHole = IsHole(c);
+      c.depth = isHole ? -1 : 0;
+      SimplePolygon own = c.points;
+      if (isHole) std::reverse(own.begin(), own.end());
+      for (const Contour& part : profile)
+        if (&part != &c && !IsHole(part) && SignedArea(part.points) > area &&
+            area > 0 &&
+            TotalSignedArea(
+                Boolean2D({own}, {part.points}, OpType::Intersect)) > area / 2)
+          c.depth += 2;
+      c.depth = std::max(c.depth, isHole ? 1 : 0);
+    }
+  }
+
+  void AddSolid(const std::vector<ivec3>& tris,
+                std::vector<Manifold>& solids) const {
+    if (tris.empty()) return;
+    const Impl none;
+    Impl out;
+    Winding(none, pos_, tris).Run(out);
+    solids.push_back(Manifold::FromImpl(std::make_shared<Impl>(out)));
+  }
 
   bool AddStep(size_t k, std::vector<Manifold>& solids) {
     Profile a = profiles_[k];
@@ -191,52 +206,104 @@ class Lofter {
         la::maxelem(la::abs(heightB)) <= epsilon_)
       return true;
     mat3x4 to[2] = {poses_[k], poses_[k + 1]};
-    if (Facing(k, k) * Facing(k + 1, k) < 0) Mirror(to[0], to[1], b);
+    double facing[2] = {Facing(k, k), Facing(k + 1, k)};
+    if (facing[0] * facing[1] < 0) {
+      Mirror(to[0], to[1], b);
+      facing[1] = -facing[1];
+    }
+    // Whether the triangles have to be turned to face outward
+    const bool isBack = facing[0] + facing[1] < 0;
     // A single point is the tip of all outlines.
-    bool canPair = NumPart(a) == NumPart(b);
     for (auto [x, y] : {std::pair(&a, &b), std::pair(&b, &a)}) {
       if (x->size() > 1 || (*x)[0].points.size() > 1) continue;
       x->resize(y->size(), (*x)[0]);
-      canPair = true;
+      for (size_t i = 0; i < y->size(); ++i) (*x)[i].depth = (*y)[i].depth;
     }
-    if (!canPair) {
-      AddHulls(a, b, to, solids);
+    int numDepth = 0;
+    for (const Profile* p : {&a, &b})
+      for (const Contour& c : *p) numDepth = std::max(numDepth, c.depth + 1);
+    std::vector<std::vector<ivec2>> pairs(numDepth);
+    bool isSimple = true;
+    for (int depth = 0; depth < numDepth; ++depth)
+      isSimple &= FindPairs(a, b, depth, pairs[depth]);
+    const auto addPair = [&](ivec2 pair, std::vector<ivec3>& tris) {
+      // Three quarters of the way
+      const auto tip = [&](const Contour& c, double part) {
+        const vec4 center(c.center, 0.0, 1.0);
+        pos_.push_back(la::lerp(to[0] * center, to[1] * center, part));
+        return Contour{{c.center}, {static_cast<int>(pos_.size()) - 1}};
+      };
+      AddBand(pair[0] < 0 ? tip(b[pair[1]], 0.25) : a[pair[0]],
+              pair[1] < 0 ? tip(a[pair[0]], 0.75) : b[pair[1]], tris);
+    };
+    if (isSimple) {
+      std::vector<ivec3> tris;
+      AddCap(a, false, tris);
+      AddCap(b, true, tris);
+      for (const auto& list : pairs)
+        for (const ivec2& pair : list) addPair(pair, tris);
+      if (isBack) Flip(tris);
+      tris_.insert(tris_.end(), tris.begin(), tris.end());
       return true;
     }
-    const size_t first = tris_.size();
-    const bool isClose = AddPairs(a, b, to);
-    if (tris_.size() == first) return true;
-    const double volume = Turn(first);
-    if (isClose || tris_.size() == first) return true;
-    // If the sides cross, that changes the volume.
-    const Impl none;
-    Impl out;
-    Winding(none, pos_, {tris_.begin() + first, tris_.end()}).Run(out);
-    if (std::abs(out.GetProperty(Impl::Property::Volume) - volume) >
-        kCrossing * volume) {
-      tris_.resize(first);
-      AddHulls(a, b, to, solids);
+    // Outlines of the same depth overlap where one becomes several.
+    Manifold solid;
+    for (int depth = 0; depth < numDepth; ++depth) {
+      std::vector<ivec3> tris;
+      for (const ivec2& pair : pairs[depth]) {
+        std::vector<ivec3> own;
+        if (pair[0] >= 0) AddCap({a[pair[0]]}, false, own);
+        if (pair[1] >= 0) AddCap({b[pair[1]]}, true, own);
+        addPair(pair, own);
+        if (isBack != (depth % 2 == 1)) Flip(own);
+        tris.insert(tris.end(), own.begin(), own.end());
+      }
+      std::vector<Manifold> layer;
+      AddSolid(tris, layer);
+      if (layer.empty()) continue;
+      solid = depth % 2 == 0 ? solid + layer[0] : solid - layer[0];
     }
+    solids.push_back(solid.AsOriginal());
     return true;
   }
 
-  // Makes the volume of the last triangles positive, or drops them if they
-  // have none. Returns the volume.
-  double Turn(size_t first) {
-    double volume = 0, area = 0;
-    const vec3 origin = pos_[tris_[first][0]];
-    for (size_t t = first; t < tris_.size(); ++t) {
-      const vec3 v = pos_[tris_[t][0]];
-      const vec3 cross =
-          la::cross(pos_[tris_[t][1]] - v, pos_[tris_[t][2]] - v);
-      volume += la::dot(v - origin, cross) / 6;
-      area += la::length(cross) / 2;
-    }
-    if (std::abs(volume) <= epsilon_ * area) tris_.resize(first);
-    if (volume < 0)
-      for (size_t t = first; t < tris_.size(); ++t)
-        std::swap(tris_[t][1], tris_[t][2]);
-    return std::abs(volume);
+  // Pairs up the outlines of the same depth, or gives them -1 as a partner if
+  // the other profile has none. The closest ones are pairs, and those that are
+  // left over go to the closest one, too. Returns false if there are any.
+  static bool FindPairs(const Profile& a, const Profile& b, int depth,
+                        std::vector<ivec2>& pairs) {
+    std::vector<ivec2> all;
+    size_t num[2] = {0, 0};
+    for (const Contour& c : a) num[0] += c.depth == depth;
+    for (const Contour& c : b) num[1] += c.depth == depth;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (a[i].depth == depth && num[1] == 0) pairs.push_back({i, -1});
+    for (size_t j = 0; j < b.size(); ++j)
+      if (b[j].depth == depth && num[0] == 0) pairs.push_back({-1, j});
+    for (size_t i = 0; i < a.size(); ++i)
+      for (size_t j = 0; j < b.size(); ++j)
+        if (a[i].depth == depth && b[j].depth == depth) all.push_back({i, j});
+    const auto distance = [&](ivec2 p) {
+      return la::length2(a[p[0]].center - b[p[1]].center) +
+             std::pow(a[p[0]].radius - b[p[1]].radius, 2);
+    };
+    std::stable_sort(all.begin(), all.end(), [&](ivec2 p, ivec2 q) {
+      return distance(p) < distance(q);
+    });
+    std::vector<bool> isUsed[2] = {std::vector<bool>(a.size()),
+                                   std::vector<bool>(b.size())};
+    for (const bool isLeft : {false, true})
+      for (const ivec2& p : all) {
+        const bool x = isUsed[0][p[0]], y = isUsed[1][p[1]];
+        if (isLeft ? x && y : x || y) continue;
+        isUsed[0][p[0]] = isUsed[1][p[1]] = true;
+        pairs.push_back(p);
+      }
+    return num[0] == num[1] || num[0] == 0 || num[1] == 0;
+  }
+
+  static void Flip(std::vector<ivec3>& tris) {
+    for (ivec3& t : tris) std::swap(t[1], t[2]);
   }
 
   vec3 Normal(size_t k) const {
@@ -285,79 +352,31 @@ class Lofter {
 
   static bool IsHole(const Contour& c) { return SignedArea(c.points) < 0; }
 
-  static int NumPart(const Profile& p) {
-    return std::count_if(p.begin(), p.end(),
-                         [](const Contour& c) { return !IsHole(c); });
+  static void Add(int v0, int v1, int v2, std::vector<ivec3>& tris) {
+    if (v0 != v1 && v1 != v2 && v2 != v0) tris.push_back({v0, v1, v2});
   }
 
-  void Add(int v0, int v1, int v2) {
-    if (v0 != v1 && v1 != v2 && v2 != v0) tris_.push_back({v0, v1, v2});
-  }
-
-  static std::vector<ivec3> Triangulated(const Profile& p) {
+  static void AddCap(const Profile& p, bool isEnd, std::vector<ivec3>& tris) {
     PolygonsIdx polys;
     for (const Contour& c : p) {
       if (c.points.size() < 3) continue;
       polys.push_back({});
       for (size_t i = 0; i < c.points.size(); ++i)
         polys.back().push_back({c.points[i], c.verts[i]});
+      if (p.size() == 1 && IsHole(c))
+        std::reverse(polys.back().begin(), polys.back().end());
     }
-    return TriangulateIdx(polys);
-  }
-
-  // Pairs up the outlines. Returns whether all of them hardly differ in more
-  // than place and size.
-  bool AddPairs(Profile a, Profile b, const mat3x4 (&pose)[2]) {
-    for (const ivec3& t : Triangulated(a)) Add(t[0], t[2], t[1]);
-    for (const ivec3& t : Triangulated(b)) Add(t[0], t[1], t[2]);
-    // Parts first
-    for (Profile* p : {&a, &b})
-      std::stable_partition(p->begin(), p->end(),
-                            [](const Contour& c) { return !IsHole(c); });
-    // Each hole that is left over goes to a point at three quarters of the way.
-    const auto addTip = [&](const Contour& hole, double part) {
-      const vec4 center(hole.center, 0.0, 1.0);
-      pos_.push_back(la::lerp(pose[0] * center, pose[1] * center, part));
-      return Contour{{hole.center}, {static_cast<int>(pos_.size()) - 1}};
-    };
-    const size_t n = std::max(a.size(), b.size());
-    const auto cost = [&](size_t i, size_t j) {
-      // A tip has no cost, so the holes that are close to others go there.
-      if (i >= a.size() || j >= b.size()) return 0.0;
-      const bool isTip = a[i].points.size() == 1 || b[j].points.size() == 1;
-      return isTip || IsHole(a[i]) == IsHole(b[j])
-                 ? la::length2(a[i].center - b[j].center)
-                 : std::numeric_limits<double>::infinity();
-    };
-    // Swap partners as long as that's cheaper.
-    std::vector<size_t> to(n);
-    std::iota(to.begin(), to.end(), 0);
-    for (size_t i = 1; i < n; ++i)
-      for (size_t j = 0; j < i; ++j) {
-        const double now = cost(i, to[i]) + cost(j, to[j]);
-        if (!(cost(i, to[j]) + cost(j, to[i]) < now * (1 - 1e-9))) continue;
-        std::swap(to[i], to[j]);
-        i = 0;
-        break;
-      }
-    bool isClose = true;
-    for (size_t i = 0; i < n; ++i) {
-      const size_t j = to[i];
-      if (i >= a.size())
-        isClose &= AddBand(addTip(b[j], 0.25), b[j]);
-      else if (j >= b.size())
-        isClose &= AddBand(a[i], addTip(a[i], 0.75));
-      else
-        isClose &= AddBand(a[i], b[j]);
-    }
-    return isClose;
+    const bool isFlipped = isEnd == (p.size() == 1 && IsHole(p[0]));
+    for (const ivec3& t : TriangulateIdx(polys))
+      isFlipped ? Add(t[0], t[2], t[1], tris) : Add(t[0], t[1], t[2], tris);
   }
 
   // Closes the gap between two outlines, after moving them to the same place
   // and size. A step along one or both of them costs what they differ in
-  // direction and length, and how far they are apart. Returns whether they
-  // hardly differ, so that the same points are pairs.
-  bool AddBand(const Contour& a, const Contour& b) {
+  // direction and length, and how far they are apart. If they hardly
+  // differ, the same points are pairs.
+  void AddBand(const Contour& a, const Contour& b,
+               std::vector<ivec3>& tris) const {
     const int n = a.points.size(), m = b.points.size();
     const auto normal = [](const Contour& c) {
       SimplePolygon out;
@@ -416,83 +435,12 @@ class Lofter {
       // the shorter diagonal, or else the one of Extrude
       if (la::length2(pos_[a0] - pos_[b1]) <
           la::length2(pos_[a1] - pos_[b0]) * (1 - kMinRelativePrecision)) {
-        Add(a0, b1, b0);
-        Add(a0, a1, b1);
+        Add(a0, b1, b0, tris);
+        Add(a0, a1, b1, tris);
       } else {
-        Add(a0, a1, b0);
-        Add(a1, b1, b0);
+        Add(a0, a1, b0, tris);
+        Add(a1, b1, b0, tris);
       }
-    }
-    return isClose;
-  }
-
-  // The convex pieces of a profile
-  static Polygons ConvexPieces(const Profile& profile) {
-    Polygons polys, out;
-    for (const Contour& c : profile)
-      // A point or a line
-      (c.points.size() < 3 ? out : polys).push_back(c.points);
-    if (polys.empty()) return out;
-    for (const Manifold& piece :
-         Manifold::Extrude(polys, 1).ConvexDecomposition())
-      for (const SimplePolygon& c : piece.Slice(0.5)) out.push_back(c);
-    return out;
-  }
-
-  // The area that two convex pieces share, or minus the distance of their
-  // centers if they share none
-  static double Shared(const SimplePolygon& a, const SimplePolygon& b) {
-    const double area = TotalSignedArea(Boolean2D({a}, {b}, OpType::Intersect));
-    if (area > 0) return area;
-    const auto center = [](const SimplePolygon& p) {
-      return std::accumulate(p.begin(), p.end(), vec2(0.0)) /
-             static_cast<double>(p.size());
-    };
-    return -la::length(center(a) - center(b));
-  }
-
-  // Each piece of both profiles goes to the one of the other profile that it
-  // shares the most with.
-  void AddHulls(const Profile& a, const Profile& b, const mat3x4 (&pose)[2],
-                std::vector<Manifold>& solids) {
-    // Hulls that only touch at the end of the step are connected by a thin
-    // layer of the profile there.
-    for (const int s : {0, 1}) {
-      const size_t first = tris_.size();
-      const Profile& near = s == 0 ? a : b;
-      Profile far = near;
-      for (Contour& c : far)
-        for (size_t i = 0; i < c.points.size(); ++i) {
-          const vec4 p(c.points[i], 0.0, 1.0);
-          c.verts[i] = pos_.size();
-          pos_.push_back(la::lerp(pose[s] * p, pose[1 - s] * p, kLayer));
-        }
-      for (const ivec3& t : Triangulated(near)) Add(t[0], t[2], t[1]);
-      for (const ivec3& t : Triangulated(far)) Add(t[0], t[1], t[2]);
-      for (size_t c = 0; c < near.size(); ++c) AddBand(near[c], far[c]);
-      if (tris_.size() > first) Turn(first);
-    }
-    const Polygons p = ConvexPieces(a), q = ConvexPieces(b);
-    std::vector<std::pair<size_t, size_t>> pairs;
-    std::vector<double> shared;
-    for (const SimplePolygon& x : p)
-      for (const SimplePolygon& y : q) shared.push_back(Shared(x, y));
-    const size_t n = p.size(), m = q.size();
-    for (size_t i = 0; i < n; ++i) {
-      const auto row = shared.begin() + i * m;
-      pairs.push_back({i, std::max_element(row, row + m) - row});
-    }
-    for (size_t j = 0; j < m; ++j) {
-      size_t best = 0;
-      for (size_t i = 1; i < n; ++i)
-        if (shared[i * m + j] > shared[best * m + j]) best = i;
-      if (pairs[best].second != j) pairs.push_back({best, j});
-    }
-    for (const auto& [i, j] : pairs) {
-      std::vector<vec3> points;
-      for (const vec2& v : p[i]) points.push_back(pose[0] * vec4(v, 0.0, 1.0));
-      for (const vec2& v : q[j]) points.push_back(pose[1] * vec4(v, 0.0, 1.0));
-      solids.push_back(Manifold::Hull(points));
     }
   }
 };
@@ -508,15 +456,14 @@ namespace manifold {
  * enough profiles. The result is the union of all steps: a path can cross
  * itself, and is closed if it ends where it starts.
  *
- * The profiles can be of any shape. If two of them have as many parts, each
- * outline goes to one of the other profile, with the points paired by their
- * place in it, and holes that are left over end in a tip on the way. If not, or
- * if the sides would cross, both profiles are split into convex pieces, and the
- * hull of each one and the piece that it overlaps most makes a part of the
- * solid. This can fill parts of holes and gaps, and leave small new gaps. All
- * of this only looks at the 2D coordinates, so to twist the solid, turn the
- * poses, and by less than 90 degrees for each step. Of two profiles that face
- * opposite ways, one is seen from the back.
+ * The profiles can be of any shape. Each outline goes to the closest one of the
+ * same kind in the other profile, with the points paired by their place in it.
+ * One that becomes several goes to each of them. If there is none, it ends in a
+ * tip on the way, like a hole that ends. Where sides cross, what is inside out
+ * is left out, so between profiles that have little in common, the solid can
+ * have gaps. All of this only looks at the 2D coordinates, so to twist the
+ * solid, turn the poses, and by less than 90 degrees for each step. Of two
+ * profiles that face opposite ways, one is seen from the back.
  *
  * If the planes of two profiles in a row cut through each other's profile, the
  * result is an empty Manifold with InvalidConstruction status.
