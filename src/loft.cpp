@@ -498,17 +498,25 @@ class Lofter {
       isSimple &= FindPairs(p, pose, i, depth + 1, out,
                             canOpen ? out.size() - 1 : -1, hasMore);
     }
-    // What none of several partners has taken ends in a tip.
+    // What none of several partners has taken ends in a tip, at the same place
+    // in the closest one.
     const size_t num = out.size();
     for (size_t k = 0; k < num && n != m; ++k) {
-      const Pair parents = out[k];
-      if (parents.depth != depth) continue;
+      const Pair pair = out[k];
+      if (pair.depth != depth) continue;
       for (const int s : {0, 1})
-        for (int i = 0; i < static_cast<int>(p[s].size()); ++i)
-          if (parents.index[s] >= 0 && p[s][i].parent == parents.index[s] &&
-              std::none_of(out.begin(), out.end(),
-                           [&](const Pair& x) { return x.index[s] == i; }))
-            AddTip(p, pose, s, i, p[s][i].center, depth + 1, out);
+        for (int i = 0; i < static_cast<int>(p[s].size()); ++i) {
+          if (pair.index[s] < 0 || p[s][i].parent != pair.index[s] ||
+              std::any_of(
+                  out.begin(), out.end(),
+                  [&](const Pair& x) { return x.index[s] == i; }))
+            continue;
+          const Contour &own = pair.contour[s], &other = pair.contour[1 - s];
+          const double scale = own.radius > 0 ? other.radius / own.radius : 0;
+          AddTip(p, pose, s, i,
+                 other.center + (p[s][i].center - own.center) * scale,
+                 depth + 1, out);
+        }
     }
     return isSimple;
   }

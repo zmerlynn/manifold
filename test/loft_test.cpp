@@ -391,6 +391,11 @@ TEST(Loft, HolesWherePartsDivide) {
   three.push_back(Reversed(Scaled(kSquare, 0.5, {-1, 2})));
   CheckStep(three, halves, Up(0), Up(2));
 
+  // Also if both parts are far from where it is
+  const Polygons ring = {Circle(48, 2), Reversed(Circle(48, 0.8))};
+  const Polygons two = {Bar({3, 0.6}, {4, 3}), Bar({3, -3}, {4, -0.6})};
+  EXPECT_EQ(CheckStep(ring, two, Up(0), Up(2)).Genus(), 0);
+
   const Polygons pipe = {Circle(48, 1), Reversed(Circle(48, 0.85))};
   Polygons pipes;
   for (const double x : {-1.2, 1.2}) {
