@@ -659,7 +659,7 @@ class Lofter {
 
   // The best path that starts at these places, or anywhere, and its cost. It
   // goes on after each turn.
-  // num: how many samples each outline has at least
+  // num: how many samples an outline has at least, on average
   // radius: the size that both are compared at
   static std::pair<double, std::vector<vec2>> FindPath(
       const Outline1D& a, const Outline1D& b, double radius, int num,
@@ -673,7 +673,7 @@ class Lofter {
     SimplePolygon pos[2];
     for (const int s : {0, 1}) {
       const double length = side[s]->Length();
-      at[s] = side[s]->Samples(length / num);
+      at[s] = side[s]->Samples((a.Length() + b.Length()) / 2 / num);
       if (start) {
         const auto first = std::lower_bound(at[s].begin(), at[s].end(),
                                             (*start)[s] - 1e-9 * length);
@@ -762,7 +762,7 @@ class Lofter {
     }
     outer = best;
   }
-  // How many samples an outline has at least
+  // How many samples an outline has at least, on average
   static constexpr int kRough = 30, kFine = 100;
   static constexpr double kWeight = 4;  // how much the distance counts
 
