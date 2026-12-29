@@ -122,6 +122,7 @@ struct Band {
 };
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
+
 class Lofter {
  public:
   Lofter(const std::vector<Polygons>& profiles,
@@ -780,10 +781,14 @@ class Lofter {
   // that are close to each other.
   void FindCrossings(const std::vector<ivec2>& pairs, double close,
                      std::vector<vec4>& out) const {
-    const int n = pairs.size();
+    // Not all pairs of a finely divided outline are needed for that.
+    std::vector<ivec2> some;
+    const size_t step = 1 + pairs.size() / 500;
+    for (size_t k = 0; k < pairs.size(); k += step) some.push_back(pairs[k]);
+    const int n = some.size();
     for (const double height : {0.25, 0.5, 0.75}) {
       SimplePolygon c;
-      for (const ivec2& x : pairs)
+      for (const ivec2& x : some)
         c.push_back(la::lerp(flat_[x[0]], flat_[x[1]], height));
       const auto side = [&](int i, int k) {
         return la::cross(c[(i + 1) % n] - c[i], c[k % n] - c[i]);
@@ -794,7 +799,7 @@ class Lofter {
               side(j, i) * side(j, i + 1) >= 0)
             continue;
           for (const int k : {i, j}) {
-            const vec2 p = flat_[pairs[k][0]], q = flat_[pairs[k][1]];
+            const vec2 p = flat_[some[k][0]], q = flat_[some[k][1]];
             const vec4 place(p.x, p.y, q.x, q.y);
             if (std::none_of(out.begin(), out.end(), [&](const vec4& v) {
                   return la::length(v - place) < close;
