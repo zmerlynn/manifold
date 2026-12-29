@@ -272,16 +272,17 @@ class Lofter {
   // left over go to the closest one, too. Returns false if there are any.
   static bool FindPairs(const Profile& a, const Profile& b, int depth,
                         std::vector<ivec2>& pairs) {
+    const int n = a.size(), m = b.size();
     std::vector<ivec2> all;
     size_t num[2] = {0, 0};
     for (const Contour& c : a) num[0] += c.depth == depth;
     for (const Contour& c : b) num[1] += c.depth == depth;
-    for (size_t i = 0; i < a.size(); ++i)
+    for (int i = 0; i < n; ++i)
       if (a[i].depth == depth && num[1] == 0) pairs.push_back({i, -1});
-    for (size_t j = 0; j < b.size(); ++j)
+    for (int j = 0; j < m; ++j)
       if (b[j].depth == depth && num[0] == 0) pairs.push_back({-1, j});
-    for (size_t i = 0; i < a.size(); ++i)
-      for (size_t j = 0; j < b.size(); ++j)
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < m; ++j)
         if (a[i].depth == depth && b[j].depth == depth) all.push_back({i, j});
     const auto distance = [&](ivec2 p) {
       return la::length2(a[p[0]].center - b[p[1]].center) +
@@ -290,8 +291,7 @@ class Lofter {
     std::stable_sort(all.begin(), all.end(), [&](ivec2 p, ivec2 q) {
       return distance(p) < distance(q);
     });
-    std::vector<bool> isUsed[2] = {std::vector<bool>(a.size()),
-                                   std::vector<bool>(b.size())};
+    std::vector<bool> isUsed[2] = {std::vector<bool>(n), std::vector<bool>(m)};
     for (const bool isLeft : {false, true})
       for (const ivec2& p : all) {
         const bool x = isUsed[0][p[0]], y = isUsed[1][p[1]];
