@@ -190,6 +190,7 @@ class Lofter {
   struct Pair {
     Contour contour[2];
     int depth;
+    ivec2 index;  // in both profiles, or -1
   };
 
   // A vert on the edge from point i of an outline
@@ -259,6 +260,13 @@ class Lofter {
     mat3x4 pose[2] = {poses_[k], poses_[k + 1]};
     const bool isOpposite = facing[0] * facing[1] < 0;
     if (isOpposite) Mirror(pose[0], pose[1], p[1]);
+    // The next step can see the same verts from the other side.
+    for (const Profile& profile : p)
+      for (const Contour& c : profile)
+        for (size_t i = 0; i < c.points.size(); ++i) {
+          flat_[c.verts[i]] = c.points[i];
+          cut_[c.verts[i]] = -1;
+        }
     // Whether the triangles have to be turned to face outward
     const bool isBack = facing[0] < 0 || (facing[0] == 0 && facing[1] < 0);
     // A single point is the tip of all outlines.
@@ -324,7 +332,7 @@ class Lofter {
   // points.
   bool JoinSame(const Profile (&p)[2], std::vector<Band>& out) {
     std::vector<Band> bands;
-    constexpr double kClose = 0.05;  // as a part of the size
+    constexpr double kClose = 0.03;  // as a part of the size
     if (p[0].size() != p[1].size()) return false;
     vec2 center[2];
     double size[2];
@@ -369,15 +377,35 @@ class Lofter {
     return isInside;
   }
 
+  // Lets an outline of profile s end in a tip, with all that is within it.
+  // other: the same place in the other profile
+  void AddTip(const Profile (&p)[2], const mat3x4 (&pose)[2], int s, int i,
+              vec2 other, int depth, std::vector<Pair>& out) {
+    const Contour& c = p[s][i];
+    Pair pair;
+    pair.depth = depth;
+    pair.index = s == 0 ? ivec2(i, -1) : ivec2(-1, i);
+    // Three quarters of the way
+    const vec3 tip = la::lerp(pose[s] * vec4(c.center, 0.0, 1.0),
+                              pose[1 - s] * vec4(other, 0.0, 1.0), 0.75);
+    pair.contour[s] = c;
+    pair.contour[1 - s] = {{c.center}, {AddVert(tip, c.center)}, c.center};
+    out.push_back(pair);
+    FindPairs(p, pose, s == 0 ? ivec2(i, -2) : ivec2(-2, i), depth + 1, out);
+  }
+
   // Pairs up the outlines within two others that are a pair, or the outermost
   // ones for -1, and then what is within them. The closest ones are pairs, if
   // those around them had the same place and size. Those that are left over go
   // to the closest one, too. If one side has none, those of the other one end
   // in a tip, or holes open to the outline around them.
   // around: the number of the pair of parents, or -1
+  // isShared: whether each parent has other partners, too. What is left over
+  // within it then goes to those.
   // Returns whether no outline has more than one partner.
   bool FindPairs(const Profile (&p)[2], const mat3x4 (&pose)[2], ivec2 parent,
-                 int depth, std::vector<Pair>& out, int around = -1) {
+                 int depth, std::vector<Pair>& out, int around = -1,
+                 std::array<bool, 2> isShared = {}) {
     std::vector<int> index[2];
     vec2 center[2] = {vec2(0.0), vec2(0.0)};
     double size[2] = {0, 0};
@@ -391,13 +419,19 @@ class Lofter {
       center[s] = box.Center();
       size[s] = la::length(box.Size());
     }
+    // Several partners together are in the same place and size.
+    if (isShared[0] || isShared[1]) {
+      center[0] = center[1] = vec2(0.0);
+      size[0] = size[1] = std::max(size[0], size[1]);
+    }
     const int n = index[0].size(), m = index[1].size();
     if (n + m == 0) return true;
     if (n == 0 || m == 0) {
       const int s = n == 0 ? 1 : 0;
+      if (isShared[s]) return true;
       for (const int i : index[s]) {
         const Contour& c = p[s][i];
-        // The same place in the other outline, three quarters of the way
+        // The same place in the other outline
         const bool hasOther = parent[1 - s] > -2 && size[s] > 0;
         const vec2 other =
             hasOther ? (c.center - center[s]) * (size[1 - s] / size[s]) +
@@ -411,15 +445,7 @@ class Lofter {
             !IsInside(other, out[around].contour[1 - s].points) &&
             Open(out[around].contour[s], c, out[around].contour[1 - s]))
           continue;
-        const vec3 tip = la::lerp(pose[s] * vec4(c.center, 0.0, 1.0),
-                                  pose[1 - s] * vec4(other, 0.0, 1.0), 0.75);
-        Pair pair;
-        pair.depth = depth;
-        pair.contour[s] = c;
-        pair.contour[1 - s] = {{c.center}, {AddVert(tip, c.center)}, c.center};
-        out.push_back(pair);
-        FindPairs(p, pose, s == 0 ? ivec2(i, -2) : ivec2(-2, i), depth + 1,
-                  out);
+        AddTip(p, pose, s, i, other, depth, out);
       }
       return true;
     }
@@ -442,7 +468,9 @@ class Lofter {
     for (const bool isLeft : {false, true})
       for (const ivec2& x : all) {
         const bool used0 = isUsed[0][x[0]], used1 = isUsed[1][x[1]];
-        if (isLeft ? used0 && used1 : used0 || used1) continue;
+        if (isLeft ? (used0 || isShared[0]) && (used1 || isShared[1])
+                   : used0 || used1)
+          continue;
         isUsed[0][x[0]] = isUsed[1][x[1]] = true;
         pairs.push_back(x);
       }
@@ -463,9 +491,24 @@ class Lofter {
     }
     for (const ivec2& x : pairs) {
       const ivec2 i(index[0][x[0]], index[1][x[1]]);
-      out.push_back({{p[0][i[0]], p[1][i[1]]}, depth});
-      isSimple &=
-          FindPairs(p, pose, i, depth + 1, out, canOpen ? out.size() - 1 : -1);
+      std::array<bool, 2> hasMore = {};
+      for (const ivec2& y : pairs)
+        for (const int s : {0, 1}) hasMore[s] |= y[s] == x[s] && y != x;
+      out.push_back({{p[0][i[0]], p[1][i[1]]}, depth, i});
+      isSimple &= FindPairs(p, pose, i, depth + 1, out,
+                            canOpen ? out.size() - 1 : -1, hasMore);
+    }
+    // What none of several partners has taken ends in a tip.
+    const size_t num = out.size();
+    for (size_t k = 0; k < num && n != m; ++k) {
+      const Pair parents = out[k];
+      if (parents.depth != depth) continue;
+      for (const int s : {0, 1})
+        for (int i = 0; i < static_cast<int>(p[s].size()); ++i)
+          if (parents.index[s] >= 0 && p[s][i].parent == parents.index[s] &&
+              std::none_of(out.begin(), out.end(),
+                           [&](const Pair& x) { return x.index[s] == i; }))
+            AddTip(p, pose, s, i, p[s][i].center, depth + 1, out);
     }
     return isSimple;
   }
@@ -848,7 +891,7 @@ class Lofter {
       // round goes another way.
       const double volume = Solidify(band);
       const double off = std::abs(band.solid.Volume() / volume - 1);
-      if (off < least) {
+      if (!(off >= least)) {
         least = off;
         best = band;
       }
@@ -859,12 +902,10 @@ class Lofter {
     return best;
   }
 
-  // All points of both outlines with a partner, and pairs between them, so that
-  // no side is wide. path: places in both outlines
+  // All points of both outlines with a partner
+  // path: places in both outlines
   std::vector<ivec2> MakePairs(const Outline1D (&along)[2],
                                std::vector<vec2> path) {
-    constexpr double kStep = 0.03;  // as a part of the length
-    const double length = std::max(along[0].Length(), along[1].Length());
     std::vector<vec2> all;
     for (size_t k = 0; k + 1 < path.size(); ++k) {
       const vec2 from = path[k], to = path[k + 1];
@@ -877,9 +918,6 @@ class Lofter {
           if (c.At(i) > from[s])
             stops.push_back((c.At(i) - from[s]) / (to[s] - from[s]));
       }
-      const int num = std::ceil(la::maxelem(to - from) / kStep / length);
-      for (int i = 1; i < num; ++i)
-        stops.push_back(static_cast<double>(i) / num);
       std::stable_sort(stops.begin(), stops.end());
       for (const double x : stops) all.push_back(la::lerp(from, to, x));
     }

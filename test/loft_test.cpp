@@ -375,6 +375,54 @@ TEST(Loft, HoleOpens) {
   EXPECT_NEAR(Area(loft.Slice(1.99)), Area({kU}), 0.1);
 }
 
+TEST(Loft, HolesWherePartsDivide) {
+  // A plate with two holes becomes two plates with one hole each, and a pipe
+  // becomes two pipes.
+  const auto hole = [](double x, double y) {
+    return Reversed(Bar({x - 1, y - 1}, {x + 1, y + 1}));
+  };
+  const Polygons plate = {Bar({-5, -3}, {5, 3}), hole(-3, 0), hole(3, 0)};
+  const Polygons halves = {Bar({-5, -3}, {-1, 3}), hole(-3, 0),
+                           Bar({1, -3}, {5, 3}), hole(3, 0)};
+  EXPECT_EQ(CheckStep(plate, halves, Up(0), Up(2)).Genus(), 2);
+  EXPECT_EQ(CheckStep(halves, plate, Up(0), Up(2)).Genus(), 2);
+  // A third hole ends.
+  Polygons three = plate;
+  three.push_back(Reversed(Scaled(kSquare, 0.5, {-1, 2})));
+  CheckStep(three, halves, Up(0), Up(2));
+
+  const Polygons pipe = {Circle(48, 1), Reversed(Circle(48, 0.85))};
+  Polygons pipes;
+  for (const double x : {-1.2, 1.2}) {
+    pipes.push_back(Circle(32, 0.6, {x, 0}));
+    pipes.push_back(Reversed(Circle(32, 0.5, {x, 0})));
+  }
+  EXPECT_EQ(CheckStep(pipe, pipes, Up(0), Up(2)).Genus(), 2);
+}
+
+TEST(Loft, StepsAreIndependent) {
+  // Holes that open to the side in both steps, and a profile from its back
+  Polygons plate = {Scaled(kSquare, 5)};
+  for (int i = 0; i < 9; ++i)
+    plate.push_back(
+        Reversed(Circle(16, 0.8, 3.5 * vec2(cosd(40.0 * i), sind(40.0 * i)))));
+  const Polygons bar = {Bar({-0.1, -5}, {0.1, 5})};
+  const double one = Manifold::Loft({plate, bar}, {Up(0), Up(2)}).Volume();
+  EXPECT_NEAR(Manifold::Loft({bar, plate, bar}, {Up(0), Up(2), Up(4)}).Volume(),
+              2 * one, 1e-5 * one);
+
+  Polygons back = {kZ};
+  for (vec2& p : back[0]) p.x = -p.x;
+  back[0] = Reversed(back[0]);
+  mat3x4 behind = Up(2);
+  behind[0] = -behind[0];
+  behind[2] = -behind[2];
+  const Manifold front = CheckStep({kS}, {kZ}, Up(0), Up(2));
+  const Manifold loft = CheckStep({kS}, back, Up(0), behind);
+  EXPECT_EQ(loft.Genus(), front.Genus());
+  EXPECT_NEAR(loft.Volume(), front.Volume(), 0.02 * front.Volume());
+}
+
 TEST(Loft, HolesOfTwoDucts) {
   // Each hole stays in its own part, also if the parts are in another order.
   const auto duct = [](const SimplePolygon& outer) {
