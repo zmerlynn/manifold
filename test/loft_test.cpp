@@ -632,6 +632,13 @@ TEST(Loft, Invalid) {
   EXPECT_EQ(
       Manifold::Loft({square, square}, {Around(0, 0), Around(40, 0)}).Status(),
       kInvalid);
+  // Two parts on different sides of the first plane
+  const Polygons parts = {Scaled(kSquare, 0.25, {-2, 0}),
+                          Scaled(kSquare, 0.25, {2, 0})};
+  mat3x4 left = Up(0);
+  left[3].x = -10;
+  EXPECT_EQ(Manifold::Loft({parts, parts}, {left, Around(50, 0)}).Status(),
+            kInvalid);
 }
 
 TEST(Loft, Degenerate) {

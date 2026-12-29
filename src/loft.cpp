@@ -26,8 +26,9 @@
 // goes to each of them. A hole without a partner opens to the outline around
 // it, or ends in a tip on the way.
 // 2. MakeBand() connects the points of each pair by the cheapest path around
-// both outlines. It comes from dynamic programming, like in Fuchs, Kedem and
-// Uselton, "Optimal surface reconstruction from planar contours" (1977).
+// both outlines, and looks for another one as long as the sides cross. It comes
+// from dynamic programming, like in Fuchs, Kedem and Uselton, "Optimal surface
+// reconstruction from planar contours" (1977).
 // 3. These surfaces are closed, but they can cross themselves and each other.
 // The solid is where they wind around a point more than zero times, like in
 // Sweep.
@@ -44,9 +45,7 @@ struct Contour {
   vec2 center = vec2(0.0);
   double radius = 0;
   bool isHole = false;
-  // The smallest outline around it, or -1, and how many there are
-  int parent = -1;
-  int depth = 0;
+  int parent = -1;  // the smallest outline around it
 
   void Measure() {
     double length = 0, sumSq = 0;
@@ -232,8 +231,6 @@ class Lofter {
                                       OpType::Intersect)) > area[i] / 2)
           parent = j;
     }
-    for (Contour& c : profile)
-      for (int i = c.parent; i >= 0; i = profile[i].parent) ++c.depth;
   }
 
   Manifold Resolve(const std::vector<ivec3>& tris) const {
@@ -275,18 +272,19 @@ class Lofter {
         c.Measure();
       }
     }
+    // Two parts can't be on different sides of the plane of the other profile.
+    for (const int s : {0, 1}) {
+      double side = 0;
+      for (const Contour& c : p[s]) {
+        const vec2 h = Heights(k + 1 - s, {c});
+        if ((h[0] + h[1]) * side < 0) return false;
+        side += h[0] + h[1];
+      }
+    }
     std::vector<Band> bands;
     std::vector<Pair> pairs;
     const bool isClose = JoinSame(p, bands);
     const bool isSimple = isClose || FindPairs(p, pose, {-1, -1}, 0, pairs);
-    // Two parts can't be on different sides of the other profile.
-    for (const Pair& pair : pairs) {
-      const vec2 h[2] = {Heights(k + 1, {pair.contour[0]}),
-                         Heights(k, {pair.contour[1]})};
-      if (pair.depth == 0 && ((h[1][0] + h[1][1]) * facing[0] < 0 ||
-                              (h[0][0] + h[0][1]) * facing[1] > 0))
-        return false;
-    }
     for (const Pair& pair : pairs)
       bands.push_back(MakeBand(pair.contour[0], pair.contour[1]));
     if (isSimple && (isClose || bands.size() > 1)) {
@@ -410,10 +408,9 @@ class Lofter {
             std::any_of(p[s].begin(), p[s].end(),
                         [i](const Contour& x) { return x.parent == i; });
         if (c.isHole && around >= 0 && !hasIsland &&
-            !IsInside(other, out[around].contour[1 - s].points)) {
-          Open(out[around].contour[s], c, out[around].contour[1 - s]);
+            !IsInside(other, out[around].contour[1 - s].points) &&
+            Open(out[around].contour[s], c, out[around].contour[1 - s]))
           continue;
-        }
         const vec3 tip = la::lerp(pose[s] * vec4(c.center, 0.0, 1.0),
                                   pose[1 - s] * vec4(other, 0.0, 1.0), 0.75);
         Pair pair;
@@ -716,8 +713,9 @@ class Lofter {
   }
 
   // Joins a hole to the outline around it by the cheapest cut, so that it opens
-  // to the side on the way to the other outline.
-  void Open(Contour& outer, const Contour& hole, const Contour& other) {
+  // to the side on the way to the other outline. Returns false if there is
+  // none.
+  bool Open(Contour& outer, const Contour& hole, const Contour& other) {
     const Outline1D a(outer), h(hole), b(other);
     double least = kInf;
     Contour best;
@@ -750,6 +748,7 @@ class Lofter {
         cut = {x, y};
       }
     }
+    if (best.points.empty()) return false;
     for (const auto& [side, s] :
          {std::pair(&a, cut[0]), std::pair(&h, cut[1])}) {
       const auto [i, part] = side->Find(s);
@@ -762,7 +761,9 @@ class Lofter {
       cut_[v] = best.verts[0];
     }
     outer = best;
+    return true;
   }
+
   // How many samples an outline has at least, on average
   static constexpr int kRough = 30, kFine = 100;
   static constexpr double kWeight = 4;  // how much the distance counts
@@ -883,7 +884,6 @@ class Lofter {
       for (const double x : stops) all.push_back(la::lerp(from, to, x));
     }
     std::vector<ivec2> pairs;
-    std::map<int, int> known[2];
     int last[2] = {-1, -1};
     double at[2] = {-kInf, -kInf};
     for (const vec2& x : all) {
@@ -978,9 +978,10 @@ namespace manifold {
  *
  * The profiles can be of any shape. Each outline goes to the closest one of the
  * same kind in the other profile, with the points paired by their place in it.
- * One that becomes several goes to each of them. If there is none, it ends in a
- * tip on the way, like a hole that ends. Where sides cross, what is inside out
- * is left out, so between profiles that have little in common, the solid can
+ * One that becomes several goes to each of them. A hole without a partner opens
+ * to the side, or ends in a tip on the way if there is something on the other
+ * side. Where sides would cross, the points get other partners. If that doesn't
+ * help, as between profiles that have little in common, the solid can
  * have gaps. All of this only looks at the 2D coordinates, so to twist the
  * solid, turn the poses, and by less than 90 degrees for each step. Of two
  * profiles that face opposite ways, one is seen from the back.
