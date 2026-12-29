@@ -19,16 +19,18 @@
 #include "boolean2.h"
 #include "manifold/polygon.h"
 
-// A loft is made of steps, each from one profile to the next. A step pairs up
-// the outlines of both profiles from the outside in, so holes only go to holes
-// of the same part. It connects the points of each pair with triangles, by the
-// cheapest path around both. This path comes from dynamic programming, like in
-// Fuchs, Kedem and Uselton, "Optimal surface reconstruction from planar
-// contours" (1977). An outline that becomes several ones is connected to each
-// of them, and one without a partner ends in a tip on the way.
+// A loft is made of steps, each from one profile to the next:
 //
-// These surfaces are closed, but they can cross themselves and each other. The
-// solid is where they wind around a point more than zero times, like in Sweep.
+// 1. FindPairs() pairs up the outlines of both profiles from the outside in, so
+// holes only go to holes of the same part. An outline that becomes several ones
+// goes to each of them. A hole without a partner opens to the outline around
+// it, or ends in a tip on the way.
+// 2. MakeBand() connects the points of each pair by the cheapest path around
+// both outlines. It comes from dynamic programming, like in Fuchs, Kedem and
+// Uselton, "Optimal surface reconstruction from planar contours" (1977).
+// 3. These surfaces are closed, but they can cross themselves and each other.
+// The solid is where they wind around a point more than zero times, like in
+// Sweep.
 
 namespace {
 using namespace manifold;
@@ -112,6 +114,14 @@ class Winding : public WindingArrangement {
   }
 };
 
+// The sides between two outlines
+struct Band {
+  std::vector<ivec3> tris;
+  std::vector<ivec2> ends[2];  // the edges in both profiles
+  Manifold solid;              // with faces at both ends
+};
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
 class Lofter {
  public:
   Lofter(const std::vector<Polygons>& profiles,
@@ -138,8 +148,7 @@ class Lofter {
         c.erase(std::unique(c.begin(), c.end(), isSame), c.end());
         while (c.size() > 1 && isSame(c[0], c.back())) c.pop_back();
         for (const vec2& p : c) {
-          contour.verts.push_back(pos_.size());
-          pos_.push_back(place(p));
+          contour.verts.push_back(AddVert(place(p), p));
           box_.Union(pos_.back());
         }
         contour.Measure();
@@ -163,7 +172,7 @@ class Lofter {
       if (!profiles_[k].empty() && !profiles_[k + 1].empty() &&
           !AddStep(k, solids))
         return false;
-    AddSolid(tris_, solids);
+    if (!tris_.empty()) solids.push_back(Resolve(tris_));
     return true;
   }
 
@@ -171,6 +180,8 @@ class Lofter {
   const std::vector<mat3x4>& poses_;
   std::vector<Profile> profiles_;
   std::vector<vec3> pos_;
+  std::vector<vec2> flat_;   // the same verts in their profile
+  std::vector<int> cut_;     // the first vert of the cut that each is on, or -1
   std::vector<ivec3> tris_;  // of all steps between points that are close
   Box box_;
   double epsilon_;
@@ -178,9 +189,24 @@ class Lofter {
   // A pair of outlines, one of which can be the tip where the other one ends
   struct Pair {
     Contour contour[2];
-    bool isTip[2] = {false, false};
     int depth;
   };
+
+  // A vert on the edge from point i of an outline
+  int AddVert(const Contour& c, int i, double part) {
+    const int v = c.verts[i], w = c.verts[(i + 1) % c.verts.size()];
+    if (part == 0) return v;
+    return AddVert(la::lerp(pos_[v], pos_[w], part),
+                   la::lerp(flat_[v], flat_[w], part),
+                   cut_[v] == cut_[w] ? cut_[v] : -1);
+  }
+
+  int AddVert(vec3 pos, vec2 flat, int cut = -1) {
+    pos_.push_back(pos);
+    flat_.push_back(flat);
+    cut_.push_back(cut);
+    return pos_.size() - 1;
+  }
 
   static void SetParents(Profile& profile) {
     const int n = profile.size();
@@ -209,13 +235,12 @@ class Lofter {
       for (int i = c.parent; i >= 0; i = profile[i].parent) ++c.depth;
   }
 
-  void AddSolid(const std::vector<ivec3>& tris,
-                std::vector<Manifold>& solids) const {
-    if (tris.empty()) return;
+  Manifold Resolve(const std::vector<ivec3>& tris) const {
+    if (tris.empty()) return Manifold();
     const Impl none;
     Impl out;
     Winding(none, pos_, tris).Run(out);
-    solids.push_back(Manifold::FromImpl(std::make_shared<Impl>(out)));
+    return Manifold::FromImpl(std::make_shared<Impl>(out));
   }
 
   bool AddStep(size_t k, std::vector<Manifold>& solids) {
@@ -249,8 +274,10 @@ class Lofter {
         c.Measure();
       }
     }
+    std::vector<Band> bands;
     std::vector<Pair> pairs;
-    const bool isSimple = FindPairs(p, pose, {-1, -1}, 0, pairs);
+    const bool isClose = JoinSame(p, bands);
+    const bool isSimple = isClose || FindPairs(p, pose, {-1, -1}, 0, pairs);
     // Two parts can't be on different sides of the other profile.
     for (const Pair& pair : pairs) {
       const vec2 h[2] = {Heights(k + 1, {pair.contour[0]}),
@@ -259,48 +286,99 @@ class Lofter {
                               (h[0][0] + h[0][1]) * facing[1] > 0))
         return false;
     }
-    std::vector<ivec3> tris;
-    if (isSimple) {
-      for (const int s : {0, 1}) AddCap(p[s], s == 1, tris);
-      bool isClose = true;
-      for (const Pair& pair : pairs)
-        isClose &= AddBand(pair.contour[0], pair.contour[1], tris);
+    for (const Pair& pair : pairs)
+      bands.push_back(MakeBand(pair.contour[0], pair.contour[1]));
+    if (isSimple && (isClose || bands.size() > 1)) {
+      std::vector<ivec3> tris;
+      std::vector<ivec2> ends[2];
+      for (const Band& band : bands) {
+        tris.insert(tris.end(), band.tris.begin(), band.tris.end());
+        for (const int s : {0, 1})
+          ends[s].insert(ends[s].end(), band.ends[s].begin(),
+                         band.ends[s].end());
+      }
+      for (const int s : {0, 1}) AddCap(ends[s], s, tris);
       if (isBack) Flip(tris);
       // Only what is inside out could cancel a part of another step.
       if (isClose)
         tris_.insert(tris_.end(), tris.begin(), tris.end());
       else
-        AddSolid(tris, solids);
+        solids.push_back(Resolve(tris));
       return true;
     }
     // Outlines of the same depth overlap where one becomes several.
     Manifold solid;
     for (int depth = 0;; ++depth) {
-      tris.clear();
-      for (const Pair& pair : pairs) {
-        if (pair.depth != depth) continue;
-        for (const int s : {0, 1})
-          if (!pair.isTip[s]) AddCap({pair.contour[s]}, s == 1, tris);
-        AddBand(pair.contour[0], pair.contour[1], tris);
-      }
-      if (tris.empty()) break;
-      if (isBack != (depth % 2 == 1)) Flip(tris);
       std::vector<Manifold> layer;
-      AddSolid(tris, layer);
-      if (layer.empty()) continue;
-      solid = depth % 2 == 0 ? solid + layer[0] : solid - layer[0];
+      for (size_t i = 0; i < pairs.size(); ++i)
+        if (pairs[i].depth == depth) layer.push_back(bands[i].solid);
+      if (layer.empty()) break;
+      const Manifold all = Manifold::BatchBoolean(layer, OpType::Add);
+      solid = depth % 2 == 0 ? solid + all : solid - all;
     }
     solids.push_back(solid.AsOriginal());
     return true;
+  }
+
+  // Connects the same points, if the profiles hardly differ in more than size
+  // and place. If they differ in nothing else, the outlines can start at other
+  // points.
+  bool JoinSame(const Profile (&p)[2], std::vector<Band>& out) {
+    std::vector<Band> bands;
+    constexpr double kClose = 0.05;  // as a part of the size
+    if (p[0].size() != p[1].size()) return false;
+    vec2 center[2];
+    double size[2];
+    for (const int s : {0, 1}) {
+      Rect box;
+      for (const Contour& c : p[s])
+        for (const vec2& v : c.points) box.Union(v);
+      center[s] = box.Center();
+      size[s] = la::length(box.Size()) / 2;
+    }
+    for (size_t c = 0; c < p[0].size(); ++c) {
+      const Contour &a = p[0][c], &b = p[1][c];
+      const int n = a.points.size(), m = b.points.size();
+      if (std::min(n, m) > 1 && n != m) return false;
+      const auto isWithin = [&](double most, int start) {
+        for (int i = 0; i < n && m > 1; ++i)
+          if (la::length((a.points[i] - center[0]) / size[0] -
+                         (b.points[(i + start) % m] - center[1]) / size[1]) >
+              most)
+            return false;
+        return true;
+      };
+      int start = 0;
+      while (start < n && !isWithin(1e-9, start)) ++start;
+      if (start == n && !isWithin(kClose, start = 0)) return false;
+      std::vector<ivec2> pairs;
+      for (int i = 0; i < std::max(n, m); ++i)
+        pairs.push_back({a.verts[i % n], b.verts[(i + start) % m]});
+      bands.push_back(Connect(pairs));
+    }
+    out = bands;
+    return true;
+  }
+
+  static bool IsInside(vec2 p, const SimplePolygon& c) {
+    bool isInside = false;
+    for (size_t i = 0; i < c.size(); ++i) {
+      const vec2 a = c[i] - p, b = c[(i + 1) % c.size()] - p;
+      if ((a.y > 0) != (b.y > 0) && (la::cross(a, b) > 0) == (b.y > a.y))
+        isInside = !isInside;
+    }
+    return isInside;
   }
 
   // Pairs up the outlines within two others that are a pair, or the outermost
   // ones for -1, and then what is within them. The closest ones are pairs, if
   // those around them had the same place and size. Those that are left over go
   // to the closest one, too. If one side has none, those of the other one end
-  // in a tip. Returns whether no outline has more than one partner.
+  // in a tip, or holes open to the outline around them.
+  // around: the number of the pair of parents, or -1
+  // Returns whether no outline has more than one partner.
   bool FindPairs(const Profile (&p)[2], const mat3x4 (&pose)[2], ivec2 parent,
-                 int depth, std::vector<Pair>& out) {
+                 int depth, std::vector<Pair>& out, int around = -1) {
     std::vector<int> index[2];
     vec2 center[2] = {vec2(0.0), vec2(0.0)};
     double size[2] = {0, 0};
@@ -326,14 +404,21 @@ class Lofter {
             hasOther ? (c.center - center[s]) * (size[1 - s] / size[s]) +
                            center[1 - s]
                      : c.center;
+        // A hole opens to the side if there is nothing on the other side.
+        const bool hasIsland =
+            std::any_of(p[s].begin(), p[s].end(),
+                        [i](const Contour& x) { return x.parent == i; });
+        if (c.isHole && around >= 0 && !hasIsland &&
+            !IsInside(other, out[around].contour[1 - s].points)) {
+          Open(out[around].contour[s], c, out[around].contour[1 - s]);
+          continue;
+        }
         const vec3 tip = la::lerp(pose[s] * vec4(c.center, 0.0, 1.0),
                                   pose[1 - s] * vec4(other, 0.0, 1.0), 0.75);
         Pair pair;
         pair.depth = depth;
         pair.contour[s] = c;
-        pair.contour[1 - s] = {{c.center}, {static_cast<int>(pos_.size())}};
-        pair.isTip[1 - s] = true;
-        pos_.push_back(tip);
+        pair.contour[1 - s] = {{c.center}, {AddVert(tip, c.center)}, c.center};
         out.push_back(pair);
         FindPairs(p, pose, s == 0 ? ivec2(i, -2) : ivec2(-2, i), depth + 1,
                   out);
@@ -364,10 +449,25 @@ class Lofter {
         pairs.push_back(x);
       }
     bool isSimple = n == m;
+    const bool canOpen = isSimple;
+    // The closest pairs can leave others far apart. Swap while that is cheaper.
+    for (bool isDone = !isSimple; !isDone;) {
+      isDone = true;
+      for (int i = 1; i < n; ++i)
+        for (int j = 0; j < i; ++j) {
+          ivec2 &x = pairs[i], &y = pairs[j];
+          if (distance({x[0], y[1]}) + distance({y[0], x[1]}) >=
+              (distance(x) + distance(y)) * (1 - 1e-9))
+            continue;
+          std::swap(x[1], y[1]);
+          isDone = false;
+        }
+    }
     for (const ivec2& x : pairs) {
       const ivec2 i(index[0][x[0]], index[1][x[1]]);
-      out.push_back({{p[0][i[0]], p[1][i[1]]}, {false, false}, depth});
-      isSimple &= FindPairs(p, pose, i, depth + 1, out);
+      out.push_back({{p[0][i[0]], p[1][i[1]]}, depth});
+      isSimple &=
+          FindPairs(p, pose, i, depth + 1, out, canOpen ? out.size() - 1 : -1);
     }
     return isSimple;
   }
@@ -377,7 +477,8 @@ class Lofter {
   }
 
   vec3 Normal(size_t k) const {
-    return SafeNormalize(la::cross(poses_[k][0], poses_[k][1]));
+    return SafeNormalize(
+        la::cross(SafeNormalize(poses_[k][0]), SafeNormalize(poses_[k][1])));
   }
 
   // The least and most height of a profile over the plane of pose k
@@ -416,93 +517,449 @@ class Lofter {
     if (v0 != v1 && v1 != v2 && v2 != v0) tris.push_back({v0, v1, v2});
   }
 
-  static void AddCap(const Profile& p, bool isEnd, std::vector<ivec3>& tris) {
-    PolygonsIdx polys;
-    for (const Contour& c : p) {
-      if (c.points.size() < 3) continue;
-      polys.push_back({});
-      for (size_t i = 0; i < c.points.size(); ++i)
-        polys.back().push_back({c.points[i], c.verts[i]});
-      if (p.size() == 1 && c.isHole)
-        std::reverse(polys.back().begin(), polys.back().end());
+  // Closes a band at one end, or several bands together.
+  void AddCap(const std::vector<ivec2>& edges, int s,
+              std::vector<ivec3>& tris) const {
+    std::map<int, int> next;
+    for (const ivec2& e : edges) {
+      const int cut = cut_[e[0]];
+      if (cut < 0 || cut != cut_[e[1]])
+        next[e[0]] = e[1];
+      else  // Both sides of a cut can have different points. This has no area.
+        s == 0 ? Add(cut, e[1], e[0], tris) : Add(cut, e[0], e[1], tris);
     }
-    const bool isFlipped = isEnd == (p.size() == 1 && p[0].isHole);
+    PolygonsIdx polys;
+    while (!next.empty()) {
+      polys.push_back({});
+      for (auto it = next.begin(); it != next.end();) {
+        const int v = it->second;
+        polys.back().push_back({flat_[v], v});
+        next.erase(it);
+        it = next.find(v);
+      }
+      if (polys.back().size() < 3) polys.pop_back();
+    }
+    if (polys.size() == 1 && Area(polys[0]) < 0) {
+      std::reverse(polys[0].begin(), polys[0].end());
+      s = 1 - s;
+    }
     for (const ivec3& t : TriangulateIdx(polys))
-      isFlipped ? Add(t[0], t[2], t[1], tris) : Add(t[0], t[1], t[2], tris);
+      s == 0 ? Add(t[0], t[2], t[1], tris) : Add(t[0], t[1], t[2], tris);
   }
 
-  // Closes the gap between two outlines, after moving them to the same place
-  // and size. A step along one or both of them costs what they differ in
-  // direction and length, and how far they are apart. If they hardly
-  // differ, the same points are pairs.
-  bool AddBand(const Contour& a, const Contour& b,
-               std::vector<ivec3>& tris) const {
-    const int n = a.points.size(), m = b.points.size();
-    const auto normal = [](const Contour& c) {
-      SimplePolygon out;
-      for (const vec2& v : c.points)
-        out.push_back(c.radius > 0 ? (v - c.center) / c.radius : vec2(0.0));
-      return out;
-    };
-    const SimplePolygon p = normal(a), q = normal(b);
-    constexpr double kInf = std::numeric_limits<double>::infinity();
-    constexpr double kClose = 0.05;
-    // The closest points are the first pair.
-    ivec2 first(0, 0);
-    double least = kInf;
-    for (int i = 0; i < n; ++i)
-      for (int j = 0; j < m; ++j)
-        if (const double d = la::length2(p[i] - q[j]); d < least - 1e-12) {
-          least = d;
-          first = {i, j};
+  static double Area(const SimplePolygonIdx& c) {
+    SimplePolygon out;
+    for (const PolyVert& v : c) out.push_back(v.pos);
+    return SignedArea(out);
+  }
+
+  // An outline by the length along it, which goes on after each turn
+  struct Outline1D {
+    const Contour& contour;
+    std::vector<double> at = {0.0};  // of each point, and the whole length
+
+    explicit Outline1D(const Contour& c) : contour(c) {
+      const SimplePolygon& p = c.points;
+      for (size_t i = 0; i < p.size(); ++i)
+        at.push_back(at.back() + la::length(p[(i + 1) % p.size()] - p[i]));
+    }
+    int NumPoint() const { return contour.points.size(); }
+    double Length() const { return at.back(); }
+    double At(int i) const {
+      return at[i % NumPoint()] + i / NumPoint() * Length();
+    }
+    // The point before a place, and how far that is on the way to the next one
+    std::pair<int, double> Find(double s) const {
+      if (Length() == 0) return {0, 0};
+      const double tiny = 1e-9 * Length();
+      s -= std::floor((s + tiny) / Length()) * Length();
+      const int i =
+          std::upper_bound(at.begin(), at.end() - 1, s + tiny) - at.begin() - 1;
+      const double part = (s - at[i]) / (at[i + 1] - at[i]);
+      return {i, s - at[i] <= tiny ? 0 : part};
+    }
+    vec2 operator()(double s) const {
+      const auto [i, part] = Find(s);
+      return la::lerp(contour.points[i], contour.points[(i + 1) % NumPoint()],
+                      part);
+    }
+    bool IsSharp(int i) const {
+      const int n = NumPoint();
+      const vec2 p = contour.points[i % n];
+      const vec2 a = p - contour.points[(i + n - 1) % n];
+      const vec2 b = contour.points[(i + 1) % n] - p;
+      return la::dot(a, b) < 0.9 * la::length(a) * la::length(b);
+    }
+    // Places that are at most this far apart, with all sharp corners
+    std::vector<double> Samples(double step) const {
+      std::vector<double> out;
+      for (int i = 0; i < NumPoint(); ++i) {
+        const double last = out.empty() ? -kInf : out.back();
+        if (at[i] - last >= (IsSharp(i) ? step / 4 : step / 2) ||
+            at[i + 1] - last > step) {
+          const int num = std::max(1.0, std::ceil((at[i + 1] - at[i]) / step));
+          for (int k = 0; k < num; ++k)
+            out.push_back(
+                la::lerp(at[i], at[i + 1], static_cast<double>(k) / num));
         }
-    const auto u = [&](int i) { return p[(first[0] + i) % n]; };
-    const auto v = [&](int j) { return q[(first[1] + j) % m]; };
-    bool isClose = n == m;
-    for (int i = 0; i < n && isClose; ++i)
-      isClose = la::length(u(i) - v(i)) < kClose;
-    // The cheapest way from the first pair to points i and j, and its last step
+      }
+      return out;
+    }
+  };
+
+  // The cheapest path around both outlines from the first point of each. A step
+  // along one or both of them costs what they differ in direction and length,
+  // how far they are apart, and the area of the side.
+  // avoid: places in both outlines that shouldn't be pairs
+  static double FindPath(const SimplePolygon& p, const SimplePolygon& q,
+                         const std::vector<vec4>& avoid,
+                         std::vector<ivec2>& path) {
     constexpr ivec2 kSteps[] = {{1, 1}, {1, 0}, {0, 1}};
-    const size_t width = m + 1;
-    std::vector<double> sum(isClose ? 0 : 2 * width);
-    std::vector<uint8_t> last(isClose ? 0 : (n + 1) * width);
-    for (int i = 0; i <= n && !isClose; ++i)
-      for (int j = 0; j <= m; ++j) {
-        double& best = sum[i % 2 * width + j];
-        best = i + j == 0 ? 0 : kInf;
+    constexpr double kHeight = 0.1;  // between the planes, for the area
+    const int n = p.size(), m = q.size();
+    const int width = m + 1;
+    std::vector<double> sum((n + 1) * width, kInf);
+    std::vector<uint8_t> last(sum.size());
+    std::vector<double> far(n * m);
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < m; ++j) {
+        double& x = far[i * m + j];
+        x = kWeight * la::length2(p[i] - q[j]) / 4;
+        for (const vec4& v : avoid) {
+          const double off = 10 * std::max(la::length2(p[i] - vec2(v.x, v.y)),
+                                           la::length2(q[j] - vec2(v.z, v.w)));
+          if (off < 1) x += 0.75 * (1 - off) * (1 - off);
+        }
+      }
+    sum[0] = 0;
+    for (int i = 0; i <= n; ++i)
+      for (int j = 0; j <= m; ++j)
         for (const int s : {0, 1, 2}) {
           const int i0 = i - kSteps[s][0], j0 = j - kSteps[s][1];
           if (i0 < 0 || j0 < 0) continue;
-          const vec2 x = u(i) - u(i0), y = v(j) - v(j0);
-          const double length = la::length(x) + la::length(y);
-          const double apart =
-              (la::length2(u(i0) - v(j0)) + la::length2(u(i) - v(j))) / 2;
-          const double cost =
-              length > 0 ? la::length2(x - y) / length + length * apart : 0;
-          if (sum[i0 % 2 * width + j0] + cost >= best) continue;
-          best = sum[i0 % 2 * width + j0] + cost;
+          const vec2 u = p[i0 % n], v = q[j0 % m];
+          const vec2 u1 = p[i % n], v1 = q[j % m];
+          const vec2 a = u1 - u, b = v1 - v, up = (v + v1 - u - u1) / 2.0;
+          const double lengthA = la::length(a), lengthB = la::length(b);
+          const double length = lengthA + lengthB;
+          const double area =
+              la::length(vec2(lengthA * kHeight, la::cross(a, up))) +
+              la::length(vec2(lengthB * kHeight, la::cross(b, up)));
+          const double cost = length > 0
+                                  ? la::length2(a - b) / length +
+                                        length * (far[i0 % n * m + j0 % m] +
+                                                  far[i % n * m + j % m]) +
+                                        (area - length * kHeight) / 2
+                                  : 0;
+          const double all = sum[i0 * width + j0] + cost;
+          if (all >= sum[i * width + j]) continue;
+          sum[i * width + j] = all;
           last[i * width + j] = s;
         }
+    path.clear();
+    for (ivec2 at(n, m); at != ivec2(0);
+         at -= kSteps[last[at[0] * width + at[1]]])
+      path.push_back(at);
+    path.push_back(ivec2(0));
+    std::reverse(path.begin(), path.end());
+    return sum.back();
+  }
+
+  // The best path that starts at these places, or anywhere, and its cost. It
+  // goes on after each turn.
+  // num: how many samples each outline has at least
+  // radius: the size that both are compared at
+  static std::pair<double, std::vector<vec2>> FindPath(
+      const Outline1D& a, const Outline1D& b, double radius, int num,
+      const std::vector<vec4>& avoid = {}, const vec2* start = nullptr) {
+    // One is moved if it's far away.
+    vec2 offset = b.contour.center - a.contour.center;
+    const double distance = la::length(offset);
+    offset *= distance > radius ? 1 - radius / distance : 0;
+    const Outline1D* side[2] = {&a, &b};
+    std::vector<double> at[2];
+    SimplePolygon pos[2];
+    for (const int s : {0, 1}) {
+      const double length = side[s]->Length();
+      at[s] = side[s]->Samples(length / num);
+      if (start) {
+        const auto first = std::lower_bound(at[s].begin(), at[s].end(),
+                                            (*start)[s] - 1e-9 * length);
+        std::rotate(at[s].begin(), first == at[s].end() ? at[s].begin() : first,
+                    at[s].end());
       }
-    const auto vertA = [&](int i) { return a.verts[(first[0] + i) % n]; };
-    const auto vertB = [&](int j) { return b.verts[(first[1] + j) % m]; };
-    for (int i = n, j = m; i + j > 0;) {
-      const ivec2 step = kSteps[isClose ? 0 : last[i * width + j]];
-      const int a1 = vertA(i), b1 = vertB(j);
-      i -= step[0];
-      j -= step[1];
-      const int a0 = vertA(i), b0 = vertB(j);
-      // the shorter diagonal, or else the one of Extrude
-      if (la::length2(pos_[a0] - pos_[b1]) <
-          la::length2(pos_[a1] - pos_[b0]) * (1 - kMinRelativePrecision)) {
-        Add(a0, b1, b0, tris);
-        Add(a0, a1, b1, tris);
-      } else {
-        Add(a0, a1, b0, tris);
-        Add(a1, b1, b0, tris);
+      for (const double x : at[s])
+        pos[s].push_back(((*side[s])(x) - (s == 1 ? offset : vec2(0.0))) /
+                         radius);
+    }
+    std::vector<vec4> local;
+    for (const vec4& v : avoid)
+      local.push_back(vec4(v.x, v.y, v.z - offset.x, v.w - offset.y) / radius);
+    std::vector<ivec2> path, best;
+    double least = kInf;
+    int first = 0;
+    const int n = pos[0].size(), m = pos[1].size();
+    for (int j = 0; j < (start ? 1 : m); ++j) {
+      const double cost = FindPath(pos[0], pos[1], local, path);
+      if (cost < least) {
+        least = cost;
+        best = path;
+        first = j;
+      }
+      std::rotate(pos[1].begin(), pos[1].begin() + 1, pos[1].end());
+    }
+    std::rotate(at[1].begin(), at[1].begin() + first, at[1].end());
+    std::vector<vec2> out;
+    for (const ivec2& x : best) {
+      out.push_back({});
+      for (const int s : {0, 1}) {
+        const int size = s == 0 ? n : m;
+        const double place = at[s][x[s] % size];
+        out.back()[s] =
+            place + (x[s] / size + (place < at[s][0])) * side[s]->Length();
       }
     }
-    return isClose;
+    return {least, out};
+  }
+
+  // Joins a hole to the outline around it by the cheapest cut, so that it opens
+  // to the side on the way to the other outline.
+  void Open(Contour& outer, const Contour& hole, const Contour& other) {
+    const Outline1D a(outer), h(hole), b(other);
+    double least = kInf;
+    Contour best;
+    vec2 cut;
+    for (const double x : a.Samples(a.Length() / kRough)) {
+      // Not on another cut
+      const auto [i, part] = a.Find(x);
+      const int cut0 = cut_[outer.verts[i]];
+      if (cut0 >= 0 &&
+          (part == 0 || cut0 == cut_[outer.verts[(i + 1) % a.NumPoint()]]))
+        continue;
+      double y = 0;
+      for (const double z : h.Samples(h.Length() / kRough))
+        if (la::length2(h(z) - a(x)) < la::length2(h(y) - a(x))) y = z;
+      Contour c = {{}, {}, outer.center, outer.radius};
+      for (const auto& [side, s] : {std::pair(&a, x), std::pair(&h, y)}) {
+        c.points.push_back((*side)(s));
+        const int first = side->Find(s).first + 1;
+        for (int i = 0; i < side->NumPoint(); ++i)
+          c.points.push_back(
+              side->contour.points[(first + i) % side->NumPoint()]);
+        if (side->Find(s).second > 0) c.points.push_back((*side)(s));
+      }
+      const double all =
+          FindPath(Outline1D(c), b, (outer.radius + other.radius) / 2, kRough)
+              .first;
+      if (all < least) {
+        least = all;
+        best = c;
+        cut = {x, y};
+      }
+    }
+    for (const auto& [side, s] :
+         {std::pair(&a, cut[0]), std::pair(&h, cut[1])}) {
+      const auto [i, part] = side->Find(s);
+      const int v = AddVert(side->contour, i, part);
+      best.verts.push_back(v);
+      for (int k = 0; k < side->NumPoint(); ++k)
+        best.verts.push_back(
+            side->contour.verts[(i + 1 + k) % side->NumPoint()]);
+      if (part > 0) best.verts.push_back(v);
+      cut_[v] = best.verts[0];
+    }
+    outer = best;
+  }
+  // How many samples an outline has at least
+  static constexpr int kRough = 30, kFine = 100;
+  static constexpr double kWeight = 4;  // how much the distance counts
+
+  // Makes a solid of a band with faces at its ends. Returns its volume with
+  // what is inside out as less than zero.
+  double Solidify(Band& band) const {
+    std::vector<ivec3> tris = band.tris;
+    for (const int s : {0, 1}) AddCap(band.ends[s], s, tris);
+    if (Volume(tris) < 0) Flip(tris);
+    band.solid = Resolve(tris);
+    return Volume(tris);
+  }
+
+  // Adds the places in both outlines where sides cross, but only one of those
+  // that are close to each other.
+  void FindCrossings(const std::vector<ivec2>& pairs, double close,
+                     std::vector<vec4>& out) const {
+    const int n = pairs.size();
+    for (const double height : {0.25, 0.5, 0.75}) {
+      SimplePolygon c;
+      for (const ivec2& x : pairs)
+        c.push_back(la::lerp(flat_[x[0]], flat_[x[1]], height));
+      const auto side = [&](int i, int k) {
+        return la::cross(c[(i + 1) % n] - c[i], c[k % n] - c[i]);
+      };
+      for (int i = 0; i < n; ++i)
+        for (int j = i + 2; j < n; ++j) {
+          if (side(i, j) * side(i, j + 1) >= 0 ||
+              side(j, i) * side(j, i + 1) >= 0)
+            continue;
+          for (const int k : {i, j}) {
+            const vec2 p = flat_[pairs[k][0]], q = flat_[pairs[k][1]];
+            const vec4 place(p.x, p.y, q.x, q.y);
+            if (std::none_of(out.begin(), out.end(), [&](const vec4& v) {
+                  return la::length(v - place) < close;
+                }))
+              out.push_back(place);
+          }
+        }
+    }
+  }
+
+  // Closes the gap between two outlines.
+  Band MakeBand(const Contour& a, const Contour& b) {
+    // always in the same order, so the way back is the same
+    if (b.points < a.points) {
+      Band band = MakeBand(b, a);
+      std::swap(band.ends[0], band.ends[1]);
+      Flip(band.tris);
+      return band;
+    }
+    const Outline1D along[2] = {Outline1D(a), Outline1D(b)};
+    Band best;
+    double least = kInf;
+    const double radius =
+        (a.radius + b.radius) / (std::min(a.radius, b.radius) > 0 ? 2 : 1);
+    std::vector<vec4> avoid;
+    for (int round = 0; round < 12; ++round) {
+      // First roughly, and then through a pair in the middle of that
+      vec2 start(0.0);
+      const auto rough =
+          FindPath(along[0], along[1], radius, kRough, avoid).second;
+      for (const int s : {0, 1}) {
+        start[s] = rough[rough.size() / 2][s];
+        if (start[s] >= along[s].Length()) start[s] -= along[s].Length();
+      }
+      const std::vector<ivec2> pairs = MakePairs(
+          along,
+          FindPath(along[0], along[1], radius, kFine, avoid, &start).second);
+      Band band = Connect(pairs);
+      // Where sides cross, some of the volume is inside out. Then the next
+      // round goes another way.
+      const double volume = Solidify(band);
+      const double off = std::abs(band.solid.Volume() / volume - 1);
+      if (off < least) {
+        least = off;
+        best = band;
+      }
+      const size_t num = avoid.size();
+      if (off > 1e-6) FindCrossings(pairs, 0.05 * radius, avoid);
+      if (avoid.size() == num) break;
+    }
+    return best;
+  }
+
+  // All points of both outlines with a partner, and pairs between them, so that
+  // no side is wide. path: places in both outlines
+  std::vector<ivec2> MakePairs(const Outline1D (&along)[2],
+                               std::vector<vec2> path) {
+    constexpr double kStep = 0.03;  // as a part of the length
+    const double length = std::max(along[0].Length(), along[1].Length());
+    std::vector<vec2> all;
+    for (size_t k = 0; k + 1 < path.size(); ++k) {
+      const vec2 from = path[k], to = path[k + 1];
+      std::vector<double> stops = {0};
+      for (const int s : {0, 1}) {
+        const Outline1D& c = along[s];
+        if (!(to[s] > from[s])) continue;
+        const int turn = std::floor(from[s] / c.Length());
+        for (int i = turn * c.NumPoint(); c.At(i) < to[s]; ++i)
+          if (c.At(i) > from[s])
+            stops.push_back((c.At(i) - from[s]) / (to[s] - from[s]));
+      }
+      const int num = std::ceil(la::maxelem(to - from) / kStep / length);
+      for (int i = 1; i < num; ++i)
+        stops.push_back(static_cast<double>(i) / num);
+      std::stable_sort(stops.begin(), stops.end());
+      for (const double x : stops) all.push_back(la::lerp(from, to, x));
+    }
+    std::vector<ivec2> pairs;
+    std::map<int, int> known[2];
+    int last[2] = {-1, -1};
+    double at[2] = {-kInf, -kInf};
+    for (const vec2& x : all) {
+      ivec2 pair;
+      for (const int s : {0, 1}) {
+        const Contour& c = along[s].contour;
+        const auto [i, part] = along[s].Find(x[s]);
+        if (part == 0) {
+          pair[s] = c.verts[i];
+        } else if (x[s] - at[s] <= 1e-9 * along[s].Length()) {
+          pair[s] = last[s];
+        } else {
+          pair[s] = AddVert(c, i, part);
+        }
+        last[s] = pair[s];
+        at[s] = x[s];
+      }
+      if (pairs.empty() || pairs.back() != pair) pairs.push_back(pair);
+    }
+    return pairs;
+  }
+
+  double Volume(const std::vector<ivec3>& tris) const {
+    double volume = 0;
+    for (const ivec3& t : tris)
+      volume +=
+          la::dot(pos_[t[0]] - pos_[tris[0][0]],
+                  la::cross(pos_[t[1]] - pos_[t[0]], pos_[t[2]] - pos_[t[0]])) /
+          6;
+    return volume;
+  }
+
+  // Makes the sides between pairs of verts. Twisted ones are divided in height,
+  // one part for each 7 degrees.
+  Band Connect(const std::vector<ivec2>& pairs) {
+    const int n = pairs.size();
+    const auto numRow = [&](int k) {
+      vec3 dir[2];
+      for (const int s : {0, 1})
+        dir[s] =
+            SafeNormalize(pos_[pairs[(k + 1) % n][s]] - pos_[pairs[k % n][s]]);
+      const double twist = la::length(la::cross(dir[0], dir[1]));
+      return std::min(6, 1 + static_cast<int>(8 * twist));
+    };
+    // The verts from one outline to the other, enough for the sides next to
+    // them
+    std::vector<std::vector<int>> rows(n);
+    for (int k = 0; k < n; ++k) {
+      const int num = std::max(numRow(k), numRow(k + n - 1));
+      const vec3 from = pos_[pairs[k][0]], to = pos_[pairs[k][1]];
+      rows[k].push_back(pairs[k][0]);
+      for (int i = 1; i < num; ++i)
+        rows[k].push_back(
+            AddVert(la::lerp(from, to, static_cast<double>(i) / num), {}));
+      rows[k].push_back(pairs[k][1]);
+    }
+    Band band;
+    for (int k = 0; k < n; ++k) {
+      const std::vector<int>&x = rows[k], &y = rows[(k + 1) % n];
+      for (const int s : {0, 1})
+        if (pairs[k][s] != pairs[(k + 1) % n][s])
+          band.ends[s].push_back({pairs[k][s], pairs[(k + 1) % n][s]});
+      // Always the shorter diagonal, or else the one of Extrude
+      for (size_t i = 0, j = 0; i + 1 < x.size() || j + 1 < y.size();) {
+        const bool isLast = i + 1 == x.size();
+        if (isLast ||
+            (j + 1 < y.size() && la::length2(pos_[x[i]] - pos_[y[j + 1]]) <
+                                     la::length2(pos_[y[j]] - pos_[x[i + 1]]) *
+                                         (1 - kMinRelativePrecision))) {
+          Add(x[i], y[j], y[j + 1], band.tris);
+          ++j;
+        } else {
+          Add(x[i], y[j], x[i + 1], band.tris);
+          ++i;
+        }
+      }
+    }
+    return band;
   }
 };
 }  // namespace

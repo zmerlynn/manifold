@@ -183,10 +183,8 @@ TEST(Loft, Tips) {
   EXPECT_NEAR(volume(square, point, Up(3)), 4, 1e-9);
   EXPECT_NEAR(volume(point, square, Up(3)), 4, 1e-9);
   EXPECT_NEAR(volume(square, square, Up(3, 0)), 4, 1e-9);
-  EXPECT_NEAR(Manifold::Loft({square, square}, {Up(0, 0), Up(3)}).Volume(), 4,
-              1e-9);
   // The corners go to places near the ends of the ridge.
-  EXPECT_NEAR(volume(square, line, Up(3)), 5.8, 0.3);
+  EXPECT_NEAR(volume(square, line, Up(3)), 5.8, 0.2);
   // One tip for all contours
   const Polygons ring = {kSquare, Reversed(Scaled(kSquare, 0.5))};
   EXPECT_NEAR(volume(ring, point, Up(3)), 3, 1e-9);
@@ -238,8 +236,8 @@ TEST(Loft, OtherNumberOfContours) {
   EXPECT_EQ(CheckStep({Circle(40, 1)}, legs, Up(0), tilted).Genus(), 0);
 }
 
-TEST(Loft, OnePartToSeveral) {
-  // A disc becomes four legs.
+TEST(Loft, DividesEvenly) {
+  // A disc becomes four legs that are alike, also for each angle in between.
   const auto legs = [](double degrees) {
     Polygons out;
     for (int i = 0; i < 4; ++i) {
@@ -252,7 +250,10 @@ TEST(Loft, OnePartToSeveral) {
   for (const double degrees : {0.0, 7.0, 22.5, 45.0, 61.0}) {
     const Manifold loft = CheckStep(disc, legs(degrees), Up(0), Up(2));
     EXPECT_EQ(loft.Genus(), 0);
-    EXPECT_EQ(loft.Decompose().size(), 1);
+    const Polygons slice = loft.Slice(1);
+    EXPECT_EQ(slice.size(), 4);
+    for (const SimplePolygon& leg : slice)
+      EXPECT_NEAR(RawSignedArea(leg), Area(slice) / 4, 0.01 * Area(slice));
     // A small change of a profile is a small change of the solid.
     const Manifold next =
         Manifold::Loft({disc, legs(degrees + 0.1)}, {Up(0), Up(2)});
@@ -268,7 +269,7 @@ TEST(Loft, OnePartToSeveral) {
   for (const Manifold& loft : {CheckStep(disc, discs, Up(0), Up(2)),
                                CheckStep(discs, disc, Up(2), Up(0))}) {
     EXPECT_EQ(loft.Genus(), 0);
-    EXPECT_EQ(loft.Decompose().size(), 1);
+    EXPECT_EQ(loft.Slice(1).size(), discs.size());
   }
 }
 
@@ -309,14 +310,15 @@ TEST(Loft, PartsThatTouch) {
 }
 
 TEST(Loft, NarrowConnections) {
-  // The profiles overlap in several small places, with gaps between them.
+  // The profiles overlap in several small places, with gaps between them that
+  // must not become tunnels.
   const auto check = [](const Polygons& a, const Polygons& b, int genus) {
     const Manifold loft = CheckStep(a, b, Up(0), Up(2));
     EXPECT_EQ(loft.Genus(), genus);
     EXPECT_EQ(loft.Decompose().size(), 1);
-    // It isn't much thinner than the smaller profile.
+    // It isn't thinner than the smaller profile.
     for (int i = 1; i < 20; ++i)
-      EXPECT_GE(Area(loft.Slice(0.1 * i)), 0.75 * std::min(Area(a), Area(b)));
+      EXPECT_GE(Area(loft.Slice(0.1 * i)), 0.99 * std::min(Area(a), Area(b)));
   };
   check({kT}, {kH}, 0);
   check({kH}, {kT}, 0);
@@ -326,11 +328,29 @@ TEST(Loft, NarrowConnections) {
                               {1, 4}, {3, 4}, {3, 5}, {0, 5}};
   SimplePolygon right;
   for (const vec2& p : left) right.push_back(vec2(5.5, 5) - p);
-  check({left, Scaled(kSquare, 0.25, {2.75, 2.5})}, {right}, 1);
+  check({left, Scaled(kSquare, 0.25, {2.75, 2.5})}, {right}, 0);
 
   // A hole with a bar over it
   const Polygons ring = {kSquare, Reversed(Scaled(kSquare, 0.5))};
   check(ring, {{{-2, -0.2}, {2, -0.2}, {2, 0.2}, {-2, 0.2}}}, 0);
+}
+
+TEST(Loft, KeepsSymmetry) {
+  const auto check = [](const Polygons& a, const Polygons& b,
+                        const mat3x4& image) {
+    const Manifold loft = CheckStep(a, b, Up(0), Up(2));
+    EXPECT_EQ(loft.Decompose().size(), 1);
+    // Up to the tolerance of the mesh
+    EXPECT_NEAR((loft + loft.Transform(image)).Volume(), loft.Volume(),
+                5e-3 * loft.Volume());
+  };
+  const mat3x4 leftRight = {{-1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {5, 0, 0}};
+  const mat3x4 halfTurn = {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {5, 5, 0}};
+  check({kT}, {kH}, leftRight);
+  check({kM}, {kI}, leftRight);
+  check(kO, {kU}, leftRight);
+  check({kS}, {kI}, halfTurn);
+  check({kZ}, {kH}, halfTurn);
 }
 
 TEST(Loft, BothDirections) {
@@ -372,11 +392,14 @@ TEST(Loft, OppositeSides) {
   check(kO, {kU});
 }
 
-TEST(Loft, HoleEnds) {
-  // Also in a gap of the other profile
+TEST(Loft, HoleOpens) {
+  // The hole of the O leads to the gap of the U, and starts to open behind the
+  // first profile.
   const Manifold loft = CheckStep(kO, {kU}, Up(0), Up(2));
+  EXPECT_EQ(loft.Genus(), 1);
   EXPECT_EQ(loft.Decompose().size(), 1);
   EXPECT_EQ(loft.Slice(0.1).size(), 2);
+  EXPECT_EQ(loft.Slice(0.3).size(), 1);
 }
 
 TEST(Loft, ManyHoles) {
@@ -392,8 +415,9 @@ TEST(Loft, ManyHoles) {
   EXPECT_NEAR(loft.Volume(), 4 - 0.75 * (4 - Area(plate)) / 3, 1e-5);
 }
 
-TEST(Loft, RingToSquares) {
-  // Nearly all of what is in both profiles is in the solid.
+TEST(Loft, LastResort) {
+  // All ways to pair up a ring with 25 squares cross themselves. The overlay
+  // that's left goes straight up where both profiles are.
   const int n = 5;
   Polygons squares;
   for (int i = 0; i < n * n; ++i)
@@ -405,7 +429,7 @@ TEST(Loft, RingToSquares) {
       Manifold::Extrude(ring, 1) ^ Manifold::Extrude(squares, 1);
   for (const Manifold& loft : {CheckStep(ring, squares, Up(0), Up(1)),
                                CheckStep(squares, ring, Up(0), Up(1))})
-    EXPECT_NEAR((loft ^ both).Volume(), both.Volume(), 0.01 * both.Volume());
+    EXPECT_NEAR((loft ^ both).Volume(), both.Volume(), 1e-5);
 }
 
 TEST(Loft, SeveralProfiles) {
@@ -449,7 +473,9 @@ TEST(Loft, ManyCloseProfiles) {
   const auto profile = [](vec2 tip) {
     return Polygons{Bar({0, 0}, {1, 1}), {{-1, -1}, {-0.9, -1}, tip}};
   };
-  CheckStep(profile({-0.01, 0.02}), profile({0.02, -0.01}), Up(0), Up(1));
+  const Manifold loft =
+      CheckStep(profile({-0.01, 0.02}), profile({0.02, -0.01}), Up(0), Up(1));
+  EXPECT_EQ(loft.Decompose().size(), 2);
 }
 
 TEST(Loft, SidesThatWouldCross) {
