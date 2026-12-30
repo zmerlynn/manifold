@@ -552,7 +552,8 @@
       "wasm": {
         "gzip_bytes": 247011
       },
-      "workflow": "Weekly Benchmarks"
+      "workflow": "Weekly Benchmarks",
+      "editor_load_path": "weekly/2026/12/27/52082068102/editor-load.json"
     }
   ],
   "schema_version": 1
