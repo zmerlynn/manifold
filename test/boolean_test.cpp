@@ -2790,6 +2790,36 @@ TEST(Boolean, AddBackThinSolid) {
   }
 }
 
+// The last union coincides in faces that keep parallel to themselves only if
+// each of their corners moves them alike. The expected values are from cutting
+// the faces of the five convex solids by each other's planes and testing each
+// piece.
+TEST(Boolean, AddBackToPyramid) {
+  auto rotate = [](const Manifold& m) { return m.Rotate(9, 6, 6); };
+  const Manifold cube = Manifold::Cube();
+  const Manifold prism = Manifold::Hull(std::vector<vec3>{
+      {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}});
+  std::vector<vec3> points = {{0, 0, 0}};
+  for (int i = 0; i < 6; ++i)
+    points.push_back(
+        {0.5 * std::cos(i * kTwoPi / 6), 0.5 * std::sin(i * kTwoPi / 6), 1});
+  const Manifold pyramid = rotate(Manifold::Hull(points));
+
+  Manifold part = rotate(cube.Translate({-1, -1, 0}));
+  part += cube.Translate({-1, 0, -1});
+  EXPECT_EQ(part.Status(), Manifold::Error::NoError);
+  part += rotate(prism.Translate({0, -1, 0}));
+  EXPECT_EQ(part.Status(), Manifold::Error::NoError);
+  part -= prism.Translate({0, -1, 0});
+  EXPECT_EQ(part.Status(), Manifold::Error::NoError);
+  Manifold result = pyramid - part;
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  result += part;
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  EXPECT_NEAR(result.Volume(), 2.250069, 1e-5);
+  EXPECT_NEAR(result.SurfaceArea(), 17.759362, 1e-5);
+}
+
 // Four faces at the top corner of the pyramid coincide with faces of the other
 // solid. Its vertex normal hardly moves two of them, but there is a direction
 // that moves all four outward. All the coordinates are whole numbers.

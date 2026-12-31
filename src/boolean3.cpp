@@ -77,8 +77,10 @@ bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
 // the vertex normal, unless it moves one of the faces by less than half, which
 // has to be well above the fixed shift of Moved::P. Then only the faces that do
 // coincide with one of other count, and the vertex moves each of them by at
-// least one, however far that takes it where the mesh is sharp. It gets no
-// direction if none is found, as when two of those faces face each other.
+// least one, however far that takes it where the mesh is sharp. If they are in
+// at most three planes it is exactly one, so that a face stays parallel to
+// itself. The vertex gets no direction if none is found, as when two of those
+// faces face each other.
 Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
                         double tol) {
   const int numVert = m.NumVert();
@@ -112,19 +114,29 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
   };
   other.collider_.Collisions<false>(recorder, box, tris.size(), true);
 
-  std::vector<std::vector<vec3>> normals(numVert);
+  std::vector<std::vector<vec3>> normals(numVert);  // different ones
   for (size_t t = 0; t < tris.size(); ++t) {
     if (!coincides[t]) continue;
+    const vec3 n = m.faceNormal_[tris[t]];
     for (const int i : {0, 1, 2}) {
       const int v = m.halfedge_.Start(3 * tris[t] + i);
-      if (isWeak[v]) normals[v].push_back(m.faceNormal_[tris[t]]);
+      if (isWeak[v] &&
+          std::none_of(normals[v].begin(), normals[v].end(),
+                       [n](vec3 a) { return la::dot(a, n) > 1 - 1e-9; }))
+        normals[v].push_back(n);
     }
   }
   for (int v = 0; v < numVert; ++v) {
     const std::vector<vec3>& n = normals[v];
     if (n.empty()) continue;
-    // step towards the face that is furthest behind until all move outward
     vec3 d = disp[v];
+    if (n.size() == 3) {
+      d = la::cross(n[1], n[2]) + la::cross(n[2], n[0]) + la::cross(n[0], n[1]);
+      if (la::dot(d, n[0]) < 0) d = -d;
+    } else if (n.size() < 3) {
+      d = n.front() + n.back();
+    }
+    // step towards the face that is furthest behind until all move outward
     disp[v] = vec3(0.0);
     for (int step = 0; step < 100; ++step) {
       const vec3 last = *std::min_element(
