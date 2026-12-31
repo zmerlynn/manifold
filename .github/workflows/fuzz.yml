@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   fuzz:
-    if: github.repository == 'elalish/manifold'
+    if: github.repository == 'zmerlynn/manifold'
     timeout-minutes: 55
     runs-on: ubuntu-24.04
     steps:
@@ -35,6 +35,55 @@ jobs:
         targets=(
           PolygonFuzz.TriangulationNoCrash
           PolygonFuzz.TriangulationNoCrashRounded
+          CrossSectionFuzz.BooleanRobustness
+          CrossSectionFuzz.OffsetRobustness
+          CrossSectionFuzz.ManifoldExtrudeRoundTrip
+          CrossSectionFuzz.ManifoldSimpleExtrudeRoundTrip
+          CrossSectionFuzz.BooleanExtrudeRoundTrip
+          CrossSectionFuzz.PrismBooleanMatchesCrossSection
+          CrossSectionFuzz.ManifoldTransformedExtrudeRoundTrip
+          CrossSectionFuzz.DecomposeComposeAndHull
+          CrossSectionFuzz.BatchBooleanSeparated
+          CrossSectionFuzz.DecomposedExtrusionsRecompose
+          CrossSectionFuzz.TranslatedExtrusionSliceMatchesCrossSection
+          CrossSectionFuzz.RotatedExtrusionSliceMatchesCrossSection
+          CrossSectionFuzz.HoledBooleanExtrudeRoundTrip
+          CrossSectionFuzz.WarpAffineEquivalence
+          CrossSectionFuzz.MirrorExtrudeRoundTrip
+          CrossSectionFuzz.SimpleBooleanIdentities
+          CrossSectionFuzz.ApexSkipNearLine
+          CrossSectionFuzz.TranslationInvariance
+          CrossSectionFuzz.SubtractInvariants
+          CrossSectionFuzz.BooleanCommutativity
+          CrossSectionFuzz.BooleanAssociativity
+          CrossSectionFuzz.BooleanDistributivity
+          CrossSectionFuzz.ScaleInvariance
+          CrossSectionFuzz.RotationInvariance
+          CrossSectionFuzz.OffsetIdentityAtZero
+          CrossSectionFuzz.EmptyIdentities
+          CrossSectionFuzz.DoubleMirrorIdentity
+          CrossSectionFuzz.DecomposeRecomposeWithHoles
+          CrossSectionFuzz.OffsetInverseConvex
+          CrossSectionFuzz.HullIdempotence
+          CrossSectionFuzz.StripsPairsMatchBruteForce
+          CrossSectionFuzz.ArrangementFillsByWinding
+          CrossSectionFuzz.ArrangementInputOrderInvariance
+          CrossSectionFuzz.WindingFilterStarburstStress
+          CrossSectionFuzz.PredicatesIdentities
+          CrossSectionFuzz.InputLoopOrderInvariance
+          CrossSectionFuzz.LargeEdgeCountSelfUnion
+          CrossSectionFuzz.DegenerateInputFuzz
+          CrossSectionFuzz.TinyFeatureNearCorner
+          CrossSectionFuzz.RemoveOverlapsDeterminismAcrossThreadCounts
+          CrossSectionFuzz.SimplePositiveOffset
+          CrossSectionFuzz.OffsetExtrudeRoundTrip
+          CrossSectionFuzz.ManifoldHoledExtrudeRoundTrip
+          ArrangementFuzz.LatticeFillsByExactWinding
+          ArrangementFuzz.CleanupLeavesNothingNear
+          ArrangementFuzz.KeptBuffersDoNotLeak
+          ArrangementFuzz.TiledArrangementAcrossThreads
+          ArrangementFuzz.PowerOfTwoScaleInvariance
+          ArrangementFuzz.LatticeBooleanMatchesExactFill
           # TODO(#2501): put back when it passes on master.
           # ManifoldFuzz.SimpleCube
         )
@@ -43,14 +92,17 @@ jobs:
         case $target in
           PolygonFuzz.*) binary=polygon_fuzz ;;
           ManifoldFuzz.*) binary=manifold_fuzz ;;
+          CrossSectionFuzz.*) binary=cross_section_fuzz ;;
+          ArrangementFuzz.*) binary=arrangement_fuzz ;;
           *) echo "::error::unknown target $target"; exit 1 ;;
         esac
         echo "target=$target" >> "$GITHUB_OUTPUT"
         echo "binary=$binary" >> "$GITHUB_OUTPUT"
+        echo "name=${target#*.}" >> "$GITHUB_OUTPUT"
     - name: Install apt packages
       uses: awalsh128/cache-apt-pkgs-action@v2
       with:
-        packages: libgtest-dev clang cmake
+        packages: libgtest-dev clang cmake libtbb-dev
         version: 1
     - uses: ./.github/actions/git-clone
       with:
@@ -61,6 +113,9 @@ jobs:
     # flags add UBSan and coverage of the library, which CMake only sets up for
     # test/. The build is static because FuzzTest reads the coverage of one
     # binary only, and a shared libmanifold would be a second one.
+    # On this fork: TBB is on, because three 2D targets reach the parallel
+    # paths. The library has no trace-cmp, which made large 2D inputs about 30
+    # times slower and ran them into the time limit.
     - name: Build
       run: |
         cmake \
@@ -69,6 +124,7 @@ jobs:
           -DMANIFOLD_DEBUG=ON \
           -DMANIFOLD_ASSERT=ON \
           -DMANIFOLD_FUZZ=ON \
+          -DMANIFOLD_PAR=ON \
           -DMANIFOLD_PYBIND=OFF \
           -DBUILD_SHARED_LIBS=OFF \
           -DCMAKE_CXX_COMPILER=clang++ \
@@ -83,6 +139,15 @@ jobs:
         path: corpus
         key: fuzz-corpus-${{ steps.pick.outputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: fuzz-corpus-${{ steps.pick.outputs.target }}-
+    # A target with no corpus yet starts from the one that the old workflow
+    # saved under its own key and path. Drop these two steps when none are left.
+    - uses: actions/cache/restore@v5
+      if: steps.corpus.outputs.cache-matched-key == ''
+      with:
+        path: build/fuzz-corpus/${{ steps.pick.outputs.name }}
+        key: fuzz-corpus-${{ steps.pick.outputs.name }}-
+        restore-keys: fuzz-corpus-${{ steps.pick.outputs.name }}-
+    - run: mv build/fuzz-corpus/${{ steps.pick.outputs.name }} corpus 2>/dev/null || true
     - name: Fuzz ${{ steps.pick.outputs.target }}
       env:
         ASAN_OPTIONS: detect_container_overflow=0
