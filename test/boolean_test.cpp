@@ -2764,6 +2764,32 @@ TEST(Boolean, AddBackDifference) {
   }
 }
 
+// Every corner of the thin solid is sharp, and four or more of the faces there
+// coincide with faces of the rest of the cube.
+TEST(Boolean, AddBackThinSolid) {
+  for (const double height : {1.0, 0.3, 0.1}) {
+    const Manifold thin =
+        Manifold::Hull(std::vector<vec3>{{0.6, -0.07, 0.01 * height},
+                                         {0.32, 0.51, 0.07 * height},
+                                         {-0.29, 0.53, 0.06 * height},
+                                         {-0.59, 0.13, 0.06 * height},
+                                         {-0.36, -0.48, 0.07 * height},
+                                         {0.18, -0.57, 0.05 * height}})
+            .Rotate(-12, -2, 19);
+    const Manifold cube = Manifold::Cube({1, 1, 1}, true)
+                              .Translate({0.4, 0.3, 0})
+                              .Rotate(4, -12, -4);
+    const Manifold rest = cube - thin;
+    EXPECT_EQ(rest.Status(), Manifold::Error::NoError);
+    const Manifold expected = thin + cube;
+    const Manifold result = thin + rest;
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    EXPECT_EQ(result.Genus(), 0);
+    EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-6);
+    EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-6);
+  }
+}
+
 // Four faces at the top corner of the pyramid coincide with faces of the other
 // solid. Its vertex normal hardly moves two of them, but there is a direction
 // that moves all four outward. All the coordinates are whole numbers.

@@ -42,10 +42,7 @@ inline Box VerticalQueryBox(const vec3& point, double tol) {
              vec3(point.x + tol, point.y + tol, inf));
 }
 
-constexpr double kPlaneTolerance = 1e-9;
-
-// Whether two triangles lie in one plane and overlap there by more than an
-// edge.
+// Whether two triangles lie in one plane and overlap there by more than tol.
 bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
               int b, double tol) {
   const vec3 normal[2] = {inA.faceNormal_[a], inB.faceNormal_[b]};
@@ -54,22 +51,24 @@ bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
     vert[0][i] = inA.vertPos_[inA.halfedge_.Start(3 * a + i)];
     vert[1][i] = inB.vertPos_[inB.halfedge_.Start(3 * b + i)];
   }
-  bool isCoplanar = false;
-  for (const int j : {0, 1}) {
-    double dist = 0;
-    for (const vec3& v : vert[1 - j])
-      dist = std::max(dist, std::abs(la::dot(normal[j], v - vert[j][0])));
-    if (dist <= tol) isCoplanar = true;
+  // whether the other triangle is within dist of what is behind a plane
+  const auto isBehind = [&vert](int j, vec3 n, vec3 p, double dist) {
+    return la::dot(n, vert[1 - j][0] - p) <= dist &&
+           la::dot(n, vert[1 - j][1] - p) <= dist &&
+           la::dot(n, vert[1 - j][2] - p) <= dist;
+  };
+  const auto isInPlane = [&](int j) {
+    return isBehind(j, normal[j], vert[j][0], tol) &&
+           isBehind(j, -normal[j], vert[j][0], tol);
+  };
+  if (!isInPlane(0) && !isInPlane(1)) return false;
+  for (const int j : {0, 1})
     for (const int i : {0, 1, 2}) {
-      const vec3 out =
-          la::normalize(la::cross(vert[j][Next3(i)] - vert[j][i], normal[j]));
-      double inside = -tol;
-      for (const vec3& v : vert[1 - j])
-        inside = std::min(inside, la::dot(out, v - vert[j][i]));
-      if (inside == -tol) return false;
+      const vec3 in =
+          la::normalize(la::cross(normal[j], vert[j][Next3(i)] - vert[j][i]));
+      if (isBehind(j, in, vert[j][i], tol)) return false;
     }
-  }
-  return isCoplanar;
+  return true;
 }
 
 // The direction each vertex of m moves to decide ties with other, which doesn't
@@ -77,9 +76,9 @@ bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
 // ends up on the same side of a face of other that coincides with it. That is
 // the vertex normal, unless it moves one of the faces by less than half, which
 // has to be well above the fixed shift of Moved::P. Then only the faces that do
-// coincide with one of other count, and the vertex moves each of their planes
-// by at least half, however far that takes it at a sharp vertex. Where no
-// direction does that, as when two of them face each other, it gets none.
+// coincide with one of other count, and the vertex moves each of them by at
+// least one, however far that takes it where the mesh is sharp. It gets no
+// direction if none is found, as when two of those faces face each other.
 Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
                         double tol) {
   const int numVert = m.NumVert();
@@ -113,46 +112,27 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
   };
   other.collider_.Collisions<false>(recorder, box, tris.size(), true);
 
-  std::vector<std::vector<vec3>> planes(numVert);
+  std::vector<std::vector<vec3>> normals(numVert);
   for (size_t t = 0; t < tris.size(); ++t) {
     if (!coincides[t]) continue;
-    const vec3 n = m.faceNormal_[tris[t]];
     for (const int i : {0, 1, 2}) {
       const int v = m.halfedge_.Start(3 * tris[t] + i);
-      if (isWeak[v] &&
-          std::none_of(planes[v].begin(), planes[v].end(), [n](vec3 plane) {
-            return la::dot(plane, n) > 1 - kPlaneTolerance;
-          }))
-        planes[v].push_back(n);
+      if (isWeak[v]) normals[v].push_back(m.faceNormal_[tris[t]]);
     }
   }
   for (int v = 0; v < numVert; ++v) {
-    const std::vector<vec3>& n = planes[v];
+    const std::vector<vec3>& n = normals[v];
     if (n.empty()) continue;
-    vec3& d = disp[v];
-    // up to three planes have a common offset, unless two of them face each
-    // other or all three go through a common line
-    if (n.size() == 1) {
-      d = n[0];
-    } else if (n.size() == 2) {
-      const double sum = 1 + la::dot(n[0], n[1]);
-      if (sum > kPlaneTolerance) d = (n[0] + n[1]) / sum;
-    } else if (n.size() == 3) {
-      const double det = la::dot(n[0], la::cross(n[1], n[2]));
-      if (std::abs(det) > kPlaneTolerance)
-        d = (la::cross(n[1], n[2]) + la::cross(n[2], n[0]) +
-             la::cross(n[0], n[1])) /
-            det;
-    }
-    // elsewhere step towards the plane that is furthest behind
-    for (int step = 0;; ++step) {
+    // step towards the face that is furthest behind until all move outward
+    vec3 d = disp[v];
+    disp[v] = vec3(0.0);
+    for (int step = 0; step < 100; ++step) {
       const vec3 last = *std::min_element(
           n.begin(), n.end(),
           [d](vec3 a, vec3 b) { return la::dot(d, a) < la::dot(d, b); });
       const double moved = la::dot(d, last);
-      if (moved >= 0.5) break;
-      if (step == 100) {
-        d = vec3(0.0);
+      if (moved > 1e-9) {
+        disp[v] = d / moved;
         break;
       }
       d += (1 - moved) * last;
@@ -165,8 +145,9 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
 // its direction plus shift. At a tie (two values within TieTol) the two are
 // taken as equal, and the comparison is decided by how much the moves change
 // each. The moves are one real configuration, so all the ties are decided
-// alike. A face moves by at least an eighth of the tolerance, far above the
-// rounding that makes values which should be equal into ties.
+// alike. A face that coincides with one of the other mesh moves by at least an
+// eighth of the tolerance, unless a vertex of it has no direction. That is far
+// above the rounding that makes values which should be equal into ties.
 class Moved {
  public:
   // P of a boolean, a quarter of the tolerance along its Displacements, outward
