@@ -2653,20 +2653,29 @@ TEST(Boolean, SimpleCubeRegression) {
 // with faces of the cube that is added back.
 TEST(Boolean, SharedCornerUnionAfterDifference) {
   const Manifold c = Manifold::Cube();
-  const Manifold a = Manifold::Cube().Rotate(-10, 1, 10);
-  const Manifold b =
-      Manifold::Cube().Rotate(-3.0004900597160615, -0.1, -2.0369733129348822);
-  const Manifold expected = a + b + c;
-  Manifold result = a + b;
-  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
-  for (const bool isUnion : {false, true, true}) {
-    result = isUnion ? result + c : result - c;
+  const std::vector<std::pair<vec3, vec3>> angles = {
+      {{-10, 1, 10}, {-3.0004900597160615, -0.1, -2.0369733129348822}},
+      {{0, -4, -8}, {-7, 10, 3}},
+      {{-5, -6, 9}, {0, -4, -4}},
+      {{9, 3, 4}, {7, -5, 0}},
+      {{-8, 3, -9}, {-2, 8, -10}},
+      {{9, 1, 7}, {10, -3, 1}}};
+  for (const auto& [p, q] : angles) {
+    const Manifold a = Manifold::Cube().Rotate(p.x, p.y, p.z);
+    const Manifold b = Manifold::Cube().Rotate(q.x, q.y, q.z);
+    const Manifold expected = a + b + c;
+    Manifold result = a + b;
     EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    for (const bool isUnion : {false, true, true}) {
+      result = isUnion ? result + c : result - c;
+      EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    }
+    EXPECT_TRUE(result.MatchesTriNormals());
+    EXPECT_EQ(result.Genus(), 0);
+    EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-9);
+    EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-9)
+        << "angles " << p << q;
   }
-  EXPECT_TRUE(result.MatchesTriNormals());
-  EXPECT_EQ(result.Genus(), 0);
-  EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-9);
-  EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-9);
 }
 
 // The top of the lower cube touches the bottom of the cube it is intersected
@@ -2715,24 +2724,72 @@ TEST(Boolean, TouchingNeighborThenIntersect) {
   }
 }
 
-// Two thin wedges end to end, tilted. All three planes at each sharp corner of
-// the shared end coincide with the other wedge's or continue them.
-TEST(Boolean, ThinWedgesEndToEnd) {
-  const std::vector<vec3> points = {{0, 0, 0}, {1, 0, 0}, {1, 0, 0.1},
-                                    {0, 1, 0}, {1, 1, 0}, {1, 1, 0.1}};
-  const Manifold wedge = Manifold::Hull(points);
-  for (const vec3 angle :
-       {vec3(-6, -2, 10), vec3(-5, 6, 8), vec3(-7, -10, 7), vec3(5, -4, -2)}) {
-    const Manifold a = wedge.Rotate(angle.x, angle.y, angle.z);
-    const Manifold b =
-        wedge.Translate({0, -1, 0}).Rotate(angle.x, angle.y, angle.z);
-    for (const Manifold& result : {a + b, b + a}) {
+// What is left of a solid after a subtraction shares faces with the part that
+// was taken out, and thin edges where those faces meet others.
+TEST(Boolean, AddBackDifference) {
+  const Manifold cube = Manifold::Cube();
+  const Manifold pyramid = Manifold::Hull(std::vector<vec3>{
+      {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0.5, 0.5, 0.75}});
+  const Manifold tetrahedron = Manifold::Hull(
+      std::vector<vec3>{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}});
+  const Manifold wedge = Manifold::Hull(std::vector<vec3>{
+      {0, 0, 0}, {1, 0, 0}, {1, 0, 0.1}, {0, 1, 0}, {1, 1, 0}, {1, 1, 0.1}});
+  auto check = [](const Manifold& part, const Manifold& whole) {
+    const Manifold rest = whole - part;
+    EXPECT_EQ(rest.Status(), Manifold::Error::NoError);
+    const Manifold expected = part + whole;
+    for (const Manifold& result : {part + rest, rest + part}) {
       EXPECT_EQ(result.Status(), Manifold::Error::NoError);
       EXPECT_EQ(result.Genus(), 0);
-      EXPECT_NEAR(result.Volume(), 0.1, 1e-6);
-      EXPECT_NEAR(result.SurfaceArea(), 2 * (1.1 + std::sqrt(1.01)) + 0.1,
-                  1e-6);
+      EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-6);
+      EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-6);
     }
+  };
+  check(wedge, pyramid.Rotate(-1, -1, -6));
+
+  // the part is inside of the cube, so adding it back gives the cube
+  const Manifold part =
+      pyramid.Rotate(3, -2.5, -0.5) +
+      (tetrahedron.Rotate(3, -2.5, -0.5) ^ cube.Rotate(0.5, -4.5, 0.5));
+  EXPECT_EQ(part.Status(), Manifold::Error::NoError);
+  check(part, cube.Rotate(3, -2.5, -0.5));
+  EXPECT_NEAR((part + cube.Rotate(3, -2.5, -0.5)).SurfaceArea(), 6, 1e-6);
+}
+
+// The last cube has a face in the plane of two faces of the other solid that
+// share a vertex and point in opposite directions, so no direction moves both
+// outward at that vertex. The expected values are from cutting the faces of the
+// six convex solids by each other's planes and testing each piece.
+TEST(Boolean, OppositeFacesInOnePlane) {
+  struct Case {
+    vec3 p, q;
+    double area, volume;
+  };
+  const Manifold cube = Manifold::Cube();
+  const Manifold spike = Manifold::Hull(std::vector<vec3>{
+      {0, 0, -1}, {0.5, 0, 0}, {0, 0.5, 0}, {-0.5, 0, 0}, {0, -0.5, 0}});
+  const Manifold prism = Manifold::Hull(std::vector<vec3>{
+      {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}});
+  for (const Case& c :
+       {Case{{-7, -8, 10}, {7, -9, 4}, 12.536493443, 1.629326330},
+        Case{{7, -2, 9}, {-9, -5, 1}, 12.410259683, 1.655177419},
+        Case{{9, -6, -1}, {3, -10, -2}, 12.971404767, 1.593554542},
+        Case{{10, -6, 6}, {-9, -9, -8}, 12.161904116, 1.608267398}}) {
+    auto rotateQ = [&c](const Manifold& m) {
+      return m.Rotate(c.q.x, c.q.y, c.q.z);
+    };
+    Manifold result = spike ^ cube.Rotate(c.p.x, c.p.y, c.p.z);
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    result = cube - result;
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    result -= rotateQ(cube);
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    result += rotateQ(prism);
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    result += rotateQ(cube.Translate({0, 0, -1}));
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+    EXPECT_NEAR(result.Volume(), c.volume, 1e-6);
+    EXPECT_NEAR(result.SurfaceArea(), c.area, 1e-6) << "angles " << c.p << c.q;
   }
 }
 
