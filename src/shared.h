@@ -140,10 +140,12 @@ inline vec2 InterpolateLine(vec3 aL, vec3 aR, double x) {
  * Intersect two projected segments aL-aR and bL-bR. The segments are ordered
  * over the same x interval, and their y gaps must bracket zero. The returned
  * value is (x, y, a.z, b.z) at the crossing. Positive tol snaps b's endpoint
- * y coordinates to a's when they are within that tolerance.
+ * y coordinates to a's when they are within that tolerance. If that leaves no
+ * gap at either end, the crossing is at the left end if tiedL and otherwise at
+ * the right.
  */
 inline vec4 Intersect(const vec3& aL, const vec3& aR, vec3 bL, vec3 bR,
-                      double tol = 0) {
+                      double tol = 0, bool tiedL = false) {
   if (std::abs(bL.y - aL.y) <= tol) bL.y = aL.y;
   if (std::abs(bR.y - aR.y) <= tol) bR.y = aR.y;
 
@@ -151,7 +153,7 @@ inline vec4 Intersect(const vec3& aL, const vec3& aR, vec3 bL, vec3 bR,
   const double dyR = bR.y - aR.y;
   DEBUG_ASSERT(dyL * dyR <= 0 || std::min(fabs(dyL), fabs(dyR)) <= 2 * tol,
                logicErr, "Boolean manifold error: no intersection");
-  const bool useL = fabs(dyL) < fabs(dyR);
+  const bool useL = dyL == 0 && dyR == 0 ? tiedL : fabs(dyL) < fabs(dyR);
   const double dx = aR.x - aL.x;
   double lambda = (useL ? dyL : dyR) / (dyL - dyR);
   if (!std::isfinite(lambda)) lambda = 0.0;

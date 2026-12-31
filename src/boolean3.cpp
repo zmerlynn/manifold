@@ -44,49 +44,124 @@ inline Box VerticalQueryBox(const vec3& point, double tol) {
 
 constexpr double kPlaneTolerance = 1e-9;
 
-// The direction each vertex moves to decide ties: where it touches at most
-// three distinct face planes, the one that moves each of them outward by
-// exactly the same distance, so that a face stays parallel to itself;
-// elsewhere the vertex normal. At most twice the length of a normal, so that
-// a sharp wedge doesn't move a vertex by more than the tolerance.
-Vec<vec3> Displacements(const Manifold::Impl& m) {
+// Whether two triangles lie in one plane and overlap there by more than an
+// edge.
+bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
+              int b, double tol) {
+  const vec3 normal[2] = {inA.faceNormal_[a], inB.faceNormal_[b]};
+  vec3 vert[2][3];
+  for (const int i : {0, 1, 2}) {
+    vert[0][i] = inA.vertPos_[inA.halfedge_.Start(3 * a + i)];
+    vert[1][i] = inB.vertPos_[inB.halfedge_.Start(3 * b + i)];
+  }
+  bool isCoplanar = false;
+  for (const int j : {0, 1}) {
+    double dist = 0;
+    for (const vec3& v : vert[1 - j])
+      dist = std::max(dist, std::abs(la::dot(normal[j], v - vert[j][0])));
+    if (dist <= tol) isCoplanar = true;
+    for (const int i : {0, 1, 2}) {
+      const vec3 out =
+          la::normalize(la::cross(vert[j][Next3(i)] - vert[j][i], normal[j]));
+      double inside = -tol;
+      for (const vec3& v : vert[1 - j])
+        inside = std::min(inside, la::dot(out, v - vert[j][i]));
+      if (inside == -tol) return false;
+    }
+  }
+  return isCoplanar;
+}
+
+// The direction each vertex of m moves to decide ties with other, which doesn't
+// move. It must move each face at the vertex outward, so that all of a face
+// ends up on the same side of a face of other that coincides with it: where
+// there are at most three distinct planes, it moves them all by one, and
+// elsewhere it is the vertex normal. It is at most twice the length of a
+// normal, so that a sharp wedge doesn't move a vertex by more than the
+// tolerance. Where that moves a face by less than half, only the faces that do
+// coincide with one of other count, and if they still can't all move, the
+// vertex stays.
+Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
+                        double tol) {
   const int numVert = m.NumVert();
+  const int numTri = m.NumTri();
   Vec<vec3> disp(m.vertNormal_);
-  std::vector<std::array<vec3, 3>> planes(numVert);
-  std::vector<int> numPlanes(numVert, 0);
-  for (size_t tri = 0; tri < m.NumTri(); ++tri) {
-    const vec3 n = m.faceNormal_[tri];
+  Vec<char> isOpen(numVert, true);  // verts to find a direction for
+  Vec<char> isUsed(numTri, true);   // faces that count
+  auto solve = [&]() {
+    std::vector<std::array<vec3, 3>> planes(numVert);
+    std::vector<int> numPlanes(numVert, 0);
+    for (int tri = 0; tri < numTri; ++tri) {
+      if (!isUsed[tri]) continue;
+      const vec3 n = m.faceNormal_[tri];
+      for (const int i : {0, 1, 2}) {
+        const int v = m.halfedge_.Start(3 * tri + i);
+        if (v < 0 || !isOpen[v] || numPlanes[v] < 0) continue;
+        bool seen = false;
+        for (int k = 0; k < numPlanes[v]; ++k)
+          if (la::dot(planes[v][k], n) > 1 - kPlaneTolerance) seen = true;
+        if (seen) continue;
+        if (numPlanes[v] == 3) {
+          numPlanes[v] = -1;
+          continue;
+        }
+        planes[v][numPlanes[v]++] = n;
+      }
+    }
+    for (int v = 0; v < numVert; ++v) {
+      const std::array<vec3, 3>& n = planes[v];
+      if (numPlanes[v] == 1) {
+        disp[v] = n[0];
+      } else if (numPlanes[v] == 2) {
+        disp[v] = (n[0] + n[1]) / (1 + la::dot(n[0], n[1]));
+      } else if (numPlanes[v] == 3) {
+        const double det = la::dot(n[0], la::cross(n[1], n[2]));
+        // three planes through a common line have no common offset
+        if (std::abs(det) > kPlaneTolerance)
+          disp[v] = (la::cross(n[1], n[2]) + la::cross(n[2], n[0]) +
+                     la::cross(n[0], n[1])) /
+                    det;
+      }
+      if (la::length(disp[v]) > 2) disp[v] = 2.0 * la::normalize(disp[v]);
+    }
+    isOpen = Vec<char>(numVert, false);
+    for (int tri = 0; tri < numTri; ++tri)
+      for (const int i : {0, 1, 2}) {
+        const int v = m.halfedge_.Start(3 * tri + i);
+        // also true for a NaN, from two planes that face each other
+        if (v >= 0 && isUsed[tri] &&
+            !(la::dot(disp[v], m.faceNormal_[tri]) >= 0.5))
+          isOpen[v] = true;
+      }
+  };
+
+  solve();
+  Vec<int> tris;
+  for (int tri = 0; tri < numTri; ++tri) {
+    isUsed[tri] = false;
     for (const int i : {0, 1, 2}) {
       const int v = m.halfedge_.Start(3 * tri + i);
-      if (v < 0 || numPlanes[v] < 0) continue;
-      bool seen = false;
-      for (int k = 0; k < numPlanes[v]; ++k)
-        if (la::dot(planes[v][k], n) > 1 - kPlaneTolerance) seen = true;
-      if (seen) continue;
-      if (numPlanes[v] == 3) {
-        numPlanes[v] = -1;
-        continue;
+      if (v >= 0 && isOpen[v]) {
+        tris.push_back(tri);
+        break;
       }
-      planes[v][numPlanes[v]++] = n;
     }
   }
-  for (int v = 0; v < numVert; ++v) {
-    const std::array<vec3, 3>& n = planes[v];
-    if (numPlanes[v] == 1) {
-      disp[v] = n[0];
-    } else if (numPlanes[v] == 2) {
-      disp[v] = (n[0] + n[1]) / (1 + la::dot(n[0], n[1]));
-    } else if (numPlanes[v] == 3) {
-      const double det = la::dot(n[0], la::cross(n[1], n[2]));
-      // three planes through a common line have no common offset
-      if (std::abs(det) > kPlaneTolerance)
-        disp[v] = (la::cross(n[1], n[2]) + la::cross(n[2], n[0]) +
-                   la::cross(n[0], n[1])) /
-                  det;
-    }
-  }
-  for (vec3& d : disp)
-    if (la::length(d) > 2) d = 2.0 * la::normalize(d);
+  if (tris.empty()) return disp;
+  auto recorderf = [&](int i, int tri) {
+    if (Coincide(m, tris[i], other, tri, tol)) isUsed[tris[i]] = true;
+  };
+  auto recorder = MakeSimpleRecorder(recorderf);
+  auto box = [&](int i) {
+    Box b;
+    for (const int j : {0, 1, 2})
+      b.Union(m.vertPos_[m.halfedge_.Start(3 * tris[i] + j)]);
+    return Box(b.min - tol, b.max + tol);
+  };
+  other.collider_.Collisions<false>(recorder, box, tris.size(), true);
+  solve();
+  for (int v = 0; v < numVert; ++v)
+    if (isOpen[v]) disp[v] = vec3(0.0);
   return disp;
 }
 
@@ -98,26 +173,23 @@ Vec<vec3> Displacements(const Manifold::Impl& m) {
 // that makes values which should be equal into ties.
 class Moved {
  public:
-  // The operands of a boolean, along their Displacements by a quarter of the
-  // tolerance: the verts of Q outward, those of P outward when expanding and
-  // inward otherwise and an eighth further, so that where faces of P and Q
-  // coincide, P's is the outer one; and P shifted a little more, for the ties
-  // the displacements leave exact: along an axis where neither vert's
-  // displacement has a component, the moves are equal. The shift differs per
-  // axis so that a slope of 1, common on grids, can't cancel it.
-  static Moved P(const Manifold::Impl& m, double tol, bool expandP) {
+  // P of a boolean, a quarter of the tolerance along its Displacements, outward
+  // when expanding and inward otherwise. Q stays, so where faces of the two
+  // coincide it doesn't matter how far P's moves, only that all of it moves to
+  // the same side. The shift is for the ties the displacements leave exact:
+  // along an axis where they have no component. It differs per axis so that a
+  // slope of 1, common on grids, can't cancel it.
+  static Moved P(const Manifold::Impl& m, const Manifold::Impl& inQ, double tol,
+                 bool expandP) {
     const double step = tol / 4;
-    return Moved(m, Displacements(m), (expandP ? 1.125 : -1.125) * step,
+    return Moved(m, Displacements(m, inQ, tol), expandP ? step : -step,
                  step * vec3(1.0 / 61, 1.0 / 89, 1.0 / 113));
-  }
-  static Moved Q(const Manifold::Impl& m, double tol) {
-    return Moved(m, Displacements(m), tol / 4, vec3(0.0));
   }
   // A mesh queried by points or a ray, outward along its vertex normals.
   static Moved Queried(const Manifold::Impl& m, double tol) {
     return Moved(m, {}, tol / 4, vec3(0.0));
   }
-  // The points or the ray of a query, which don't move.
+  // Q of a boolean, or the points or the ray of a query, which don't move.
   static Moved Still(const Manifold::Impl& m) {
     return Moved(m, {}, 0, vec3(0.0));
   }
@@ -136,6 +208,15 @@ class Moved {
   Vec<vec3> disp_;  // empty: along the vertex normals
   double scale_;
   vec3 shift_;
+};
+
+// What a kernel found: the sign of the shadow, zero for none, where it is, and
+// at a tie the distance between the two once they are moved.
+template <typename T>
+struct Shadow {
+  int s;
+  T at;
+  double gap;
 };
 
 struct FaceEdge {
@@ -177,10 +258,10 @@ inline bool ShadowsX(double p, double q, int vp, int vq, const Moved& mP,
 }
 
 template <bool forward>
-inline std::pair<int, vec2> Shadow01(const int a0, const int b1, const int b1s,
-                                     const int b1e, const Manifold::Impl& inA,
-                                     const Manifold::Impl& inB, const Moved& mA,
-                                     const Moved& mB) {
+inline Shadow<vec2> Shadow01(const int a0, const int b1, const int b1s,
+                             const int b1e, const Manifold::Impl& inA,
+                             const Manifold::Impl& inB, const Moved& mA,
+                             const Moved& mB) {
   const double a0x = inA.vertPos_[a0].x;
   const double b1sx = inB.vertPos_[b1s].x;
   const double b1ex = inB.vertPos_[b1e].x;
@@ -190,6 +271,7 @@ inline std::pair<int, vec2> Shadow01(const int a0, const int b1, const int b1s,
                     : ShadowsX(b1sx, a0x, b1s, a0, mB, mA, tol) -
                           ShadowsX(b1ex, a0x, b1e, a0, mB, mA, tol);
   vec2 yz01(NAN);
+  double gap = NAN;
 
   if (s01 != 0) {
     yz01 = Interpolate(inB.vertPos_[b1s], inB.vertPos_[b1e], a0x, tol);
@@ -200,12 +282,13 @@ inline std::pair<int, vec2> Shadow01(const int a0, const int b1, const int b1s,
       y = InterpolateLine(inB.vertPos_[b1s], inB.vertPos_[b1e], a0x)[0];
       may = ma0.y;
       myz = InterpolateLine(mB[b1s], mB[b1e], ma0.x)[0];
+      gap = std::abs((may - ay) - (myz - y));
     }
     if (forward ? !Shadows(ay, y, may, myz, tol)
                 : !Shadows(y, ay, myz, may, tol))
       s01 = 0;
   }
-  return std::make_pair(s01, yz01);
+  return {s01, yz01, gap};
 }
 
 template <bool expandP>
@@ -217,15 +300,16 @@ struct Kernel11 {
 
   // sP holds Shadow01<true> of p1s and p1e against edge Q, and sQ holds
   // Shadow01<false> of q1s and q1e against edge P.
-  std::pair<int, vec4> operator()(int p1s, int p1e, int q1s, int q1e,
-                                  const std::pair<int, vec2> sP[2],
-                                  const std::pair<int, vec2> sQ[2]) {
+  Shadow<vec4> operator()(int p1s, int p1e, int q1s, int q1e,
+                          const Shadow<vec2> sP[2], const Shadow<vec2> sQ[2]) {
     vec4 xyzz11 = vec4(NAN);
+    double gap = NAN;
     int s11 = 0;
 
     // For pRL[k], qRL[k], k==0 is the left and k==1 is the right.
     int k = 0;
     vec3 pRL[2], qRL[2];
+    double gapRL[2];
     // Either the left or right must shadow, but not both. This ensures the
     // intersection is between the left and right.
     bool shadows = false;
@@ -236,7 +320,7 @@ struct Kernel11 {
 
     const int p0[2] = {p1s, p1e};
     for (int i : {0, 1}) {
-      const auto [s01, yz01] = sP[i];
+      const auto [s01, yz01, gap01] = sP[i];
       // If the value is NaN, then these do not overlap.
       if (std::isfinite(yz01[0])) {
         s11 += s01 * (i == 0 ? -1 : 1);
@@ -244,6 +328,7 @@ struct Kernel11 {
           shadows = s01 != 0;
           pRL[k] = inP.vertPos_[p0[i]];
           qRL[k] = vec3(pRL[k].x, yz01.x, yz01.y);
+          gapRL[k] = gap01;
           vertRL[k] = p0[i];
           ofPRL[k] = true;
           ++k;
@@ -253,7 +338,7 @@ struct Kernel11 {
 
     const int q0[2] = {q1s, q1e};
     for (int i : {0, 1}) {
-      const auto [s10, yz10] = sQ[i];
+      const auto [s10, yz10, gap10] = sQ[i];
       // If the value is NaN, then these do not overlap.
       if (std::isfinite(yz10[0])) {
         s11 += s10 * (i == 0 ? -1 : 1);
@@ -261,6 +346,7 @@ struct Kernel11 {
           shadows = s10 != 0;
           qRL[k] = inQ.vertPos_[q0[i]];
           pRL[k] = vec3(qRL[k].x, yz10.x, yz10.y);
+          gapRL[k] = gap10;
           vertRL[k] = q0[i];
           ofPRL[k] = false;
           ++k;
@@ -273,10 +359,10 @@ struct Kernel11 {
     } else {
       DEBUG_ASSERT(k == 2, logicErr, "Boolean manifold error: s11");
       const double tol = TieTol(inP, inQ);
-      xyzz11 = Intersect(pRL[0], pRL[1], qRL[0], qRL[1], tol);
+      xyzz11 =
+          Intersect(pRL[0], pRL[1], qRL[0], qRL[1], tol, gapRL[0] < gapRL[1]);
       double z = xyzz11.z, w = xyzz11.w, mz = z, mw = w;
       if (std::abs(z - w) <= tol) {
-        // the crossing as it is and as moved, by the same formula
         vec3 mpRL[2], mqRL[2];
         for (const int j : {0, 1}) {
           if (ofPRL[j]) {
@@ -289,17 +375,15 @@ struct Kernel11 {
             mpRL[j] = vec3(mqRL[j].x, yz.x, yz.y);
           }
         }
-        const vec2 zw = IntersectZ(pRL[0], pRL[1], qRL[0], qRL[1]);
         const vec2 mzw = IntersectZ(mpRL[0], mpRL[1], mqRL[0], mqRL[1]);
-        z = zw[0];
-        w = zw[1];
         mz = mzw[0];
         mw = mzw[1];
+        gap = std::abs((mz - z) - (mw - w));
       }
       if (!Shadows(z, w, mz, mw, tol)) s11 = 0;
     }
 
-    return std::make_pair(s11, xyzz11);
+    return {s11, xyzz11, gap};
   }
 };
 
@@ -310,10 +394,10 @@ struct Kernel02 {
   const Moved& mA;
   const Moved& mB;
 
-  std::pair<int, double> operator()(int a0, int b2) {
+  Shadow<double> operator()(int a0, int b2) {
     FaceEdge edgeB[3];
     LoadFaceEdges(inB.halfedge_, b2, edgeB);
-    std::pair<int, vec2> syz[3];
+    Shadow<vec2> syz[3];
     for (const int i : {0, 1, 2}) {
       syz[i] = Shadow01<forward>(a0, edgeB[i].edge, edgeB[i].start,
                                  edgeB[i].end, inA, inB, mA, mB);
@@ -322,10 +406,11 @@ struct Kernel02 {
   }
 
   // syz[i] is Shadow01 of a0 against edgeB[i].
-  std::pair<int, double> operator()(int a0, const FaceEdge edgeB[3],
-                                    const std::pair<int, vec2> syz[3]) {
+  Shadow<double> operator()(int a0, const FaceEdge edgeB[3],
+                            const Shadow<vec2> syz[3]) {
     int s02 = 0;
     double z02 = 0.0;
+    double gap = NAN;
 
     // For yzzLR[k], k==0 is the left and k==1 is the right.
     int k = 0;
@@ -337,8 +422,8 @@ struct Kernel02 {
     int edgeRL[2];
 
     for (const int i : {0, 1, 2}) {
-      const int s01 = syz[i].first;
-      const vec2 yz01 = syz[i].second;
+      const int s01 = syz[i].s;
+      const vec2 yz01 = syz[i].at;
       // If the value is NaN, then these do not overlap.
       if (std::isfinite(yz01[0])) {
         s02 += s01 * (forward == edgeB[i].isForward ? -1 : 1);
@@ -374,12 +459,13 @@ struct Kernel02 {
         z = InterpolateLine(zRL[0], zRL[1], vertPosA.y)[1];
         maz = ma.z;
         mz02 = InterpolateLine(mzRL[0], mzRL[1], ma.y)[1];
+        gap = std::abs((maz - vertPosA.z) - (mz02 - z));
       }
       if (forward ? !Shadows(vertPosA.z, z, maz, mz02, tol)
                   : !Shadows(z, vertPosA.z, mz02, maz, tol))
         s02 = 0;
     }
-    return std::make_pair(s02, z02);
+    return {s02, z02, gap};
   }
 };
 
@@ -398,6 +484,7 @@ struct Kernel12 {
     int k = 0;
     vec3 xzyLR0[2];
     vec3 xzyLR1[2];
+    double gapLR[2];
     // Either the left or right must shadow, but not both. This ensures the
     // intersection is between the left and right.
     bool shadows = false;
@@ -420,15 +507,15 @@ struct Kernel12 {
 
     // Kernel02 and Kernel11 share these: the ends of edge A against the edges
     // of face B, and the vertices of face B against edge A.
-    std::pair<int, vec2> sA[2][3];
+    Shadow<vec2> sA[2][3];
     for (const int j : {0, 1})
       for (const int i : {0, 1, 2}) sA[j][i] = shadowA(vertA[j], edgeB[i]);
-    std::pair<int, vec2> sB[3];
+    Shadow<vec2> sB[3];
     for (const int i : {0, 1, 2})
       sB[i] = shadowB(inB.halfedge_.Start(3 * b2 + i));
 
     for (const int j : {0, 1}) {
-      const auto [s, z] = k02(vertA[j], edgeB, sA[j]);
+      const auto [s, z, gap] = k02(vertA[j], edgeB, sA[j]);
       if (std::isfinite(z)) {
         x12 += s * ((j == 0) == forward ? 1 : -1);
         if (k < 2 && (k == 0 || (s != 0) != shadows)) {
@@ -437,24 +524,24 @@ struct Kernel12 {
           std::swap(xzyLR0[k].y, xzyLR0[k].z);
           xzyLR1[k] = xzyLR0[k];
           xzyLR1[k][1] = z;
+          gapLR[k] = gap;
           k++;
         }
       }
     }
 
     for (const int i : {0, 1, 2}) {
-      const std::pair<int, vec2> sEdgeA[2] = {sA[0][i], sA[1][i]};
+      const Shadow<vec2> sEdgeA[2] = {sA[0][i], sA[1][i]};
       // Face vertex i starts edgeB[i]; LoadFaceEdges orders each edge's ends
       // by vertex index.
       const int next = Next3(i);
-      const std::pair<int, vec2> sEdgeB[2] = {
-          edgeB[i].isForward ? sB[i] : sB[next],
-          edgeB[i].isForward ? sB[next] : sB[i]};
-      const auto [s, xyzz] = forward
-                                 ? k11(edgeAStart, edgeAEnd, edgeB[i].start,
-                                       edgeB[i].end, sEdgeA, sEdgeB)
-                                 : k11(edgeB[i].start, edgeB[i].end, edgeAStart,
-                                       edgeAEnd, sEdgeB, sEdgeA);
+      const Shadow<vec2> sEdgeB[2] = {edgeB[i].isForward ? sB[i] : sB[next],
+                                      edgeB[i].isForward ? sB[next] : sB[i]};
+      const auto [s, xyzz, gap] =
+          forward ? k11(edgeAStart, edgeAEnd, edgeB[i].start, edgeB[i].end,
+                        sEdgeA, sEdgeB)
+                  : k11(edgeB[i].start, edgeB[i].end, edgeAStart, edgeAEnd,
+                        sEdgeB, sEdgeA);
       if (std::isfinite(xyzz[0])) {
         x12 -= s * (edgeB[i].isForward ? 1 : -1);
         if (k < 2 && (k == 0 || (s != 0) != shadows)) {
@@ -465,6 +552,7 @@ struct Kernel12 {
           xzyLR1[k] = xzyLR0[k];
           xzyLR1[k][1] = xyzz.w;
           if (!forward) std::swap(xzyLR0[k][1], xzyLR1[k][1]);
+          gapLR[k] = gap;
           k++;
         }
       }
@@ -475,8 +563,8 @@ struct Kernel12 {
     } else {
       DEBUG_ASSERT(k == 2, logicErr, "Boolean manifold error: v12");
       const double tol = TieTol(inA, inB);
-      const vec4 xzyy =
-          Intersect(xzyLR0[0], xzyLR0[1], xzyLR1[0], xzyLR1[1], tol);
+      const vec4 xzyy = Intersect(xzyLR0[0], xzyLR0[1], xzyLR1[0], xzyLR1[1],
+                                  tol, gapLR[0] < gapLR[1]);
       v12.x = xzyy[0];
       v12.y = xzyy[2];
       v12.z = xzyy[1];
@@ -690,7 +778,7 @@ Vec<int> Winding03_(const Manifold::Impl& inP, const Manifold::Impl& inQ,
   Vec<int> w03(a.NumVert(), 0);
   Kernel02<expandP, forward> k02{a, b, forward ? mP : mQ, forward ? mQ : mP};
   auto recorderf = [&](int i, int b) {
-    const auto [s02, z02] = k02(verts[i], b);
+    const auto [s02, z02, gap] = k02(verts[i], b);
     // note that i is distinct on each thread, and verts contains unique
     // elements, so this does not require atomics
     if (std::isfinite(z02)) w03[verts[i]] += s02 * (forward ? 1 : -1);
@@ -731,10 +819,8 @@ Boolean3::Boolean3(const Manifold::Impl& inP, const Manifold::Impl& inQ,
     : inP_(inP), inQ_(inQ), expandP_(op == OpType::Add), ctx_(ctx) {
   ZoneScoped;
   // Symbolic perturbation:
-  // Union -> expand inP, expand inQ
-  // Difference, Intersection -> contract inP, expand inQ
-  // Technically Intersection should contract inQ, but doing it this way makes
-  // Split faster and any suboptimal cases seem pretty rare.
+  // Union -> expand inP
+  // Difference, Intersection -> contract inP
 
   constexpr size_t INT_MAX_SZ =
       static_cast<size_t>(std::numeric_limits<int>::max());
@@ -760,8 +846,8 @@ Boolean3::Boolean3(const Manifold::Impl& inP, const Manifold::Impl& inQ,
 #endif
 
   // the moved verts that decide ties
-  const Moved mP = Moved::P(inP, tol, expandP_);
-  const Moved mQ = Moved::Q(inQ, tol);
+  const Moved mP = Moved::P(inP, inQ, tol, expandP_);
+  const Moved mQ = Moved::Still(inQ);
 
   // Level 3
   // Build up the intersection of the edges and triangles, keeping only those
@@ -844,7 +930,7 @@ Vec<int> Manifold::Impl::PointWinding(VecView<const vec3> points) const {
   const Moved moved = Moved::Queried(*this, tol);
   Kernel02<false, true> k02{pointImpl, *this, still, moved};
   auto recorderf = [&](int localIdx, int tri) {
-    const auto [s02, z02] = k02(localIdx, tri);
+    const auto [s02, z02, gap] = k02(localIdx, tri);
     if (std::isfinite(z02)) winding[query2input[localIdx]] += s02;
   };
   auto recorder = MakeSimpleRecorder(recorderf);

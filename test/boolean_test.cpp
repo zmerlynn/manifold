@@ -2647,6 +2647,95 @@ TEST(Boolean, SimpleCubeRegression) {
   if (options.exportModels) WriteTestOBJ("simple_cube_regression.obj", result);
 }
 
+// Three unit cubes share the corner at the origin, and each step is evaluated
+// before the next. After the subtraction the faces at that corner point to all
+// sides, so no direction moves all of them outward, and three of them coincide
+// with faces of the cube that is added back.
+TEST(Boolean, SharedCornerUnionAfterDifference) {
+  const Manifold c = Manifold::Cube();
+  const Manifold a = Manifold::Cube().Rotate(-10, 1, 10);
+  const Manifold b =
+      Manifold::Cube().Rotate(-3.0004900597160615, -0.1, -2.0369733129348822);
+  const Manifold expected = a + b + c;
+  Manifold result = a + b;
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  for (const bool isUnion : {false, true, true}) {
+    result = isUnion ? result + c : result - c;
+    EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  }
+  EXPECT_TRUE(result.MatchesTriNormals());
+  EXPECT_EQ(result.Genus(), 0);
+  EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-9);
+  EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-9);
+}
+
+// The top of the lower cube touches the bottom of the cube it is intersected
+// with. Its corners are where slightly tilted faces cross it, so a direction
+// that moves all the faces of a corner outward hardly moves the top.
+TEST(Boolean, SharpCreaseTouchingFace) {
+  const Manifold cube = Manifold::Cube();
+  const Manifold tilted =
+      Manifold::Cube().Rotate(5, 1, -7) + Manifold::Cube().Rotate(-9, -5, 4);
+  EXPECT_EQ(tilted.Status(), Manifold::Error::NoError);
+  const Manifold expected = tilted ^ cube;
+  Manifold result = tilted + cube.Translate({0, 0, -1});
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  result ^= cube;
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  EXPECT_EQ(result.Genus(), 0);
+  EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-9);
+  EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-9);
+}
+
+// Adding a cube that only touches the unit cube, then intersecting with the
+// unit cube, is the same as only intersecting.
+TEST(Boolean, TouchingNeighborThenIntersect) {
+  const Manifold cube = Manifold::Cube();
+  std::mt19937 rng(1);
+  auto angles = [&rng]() {
+    vec3 a;
+    for (const int i : {0, 1, 2}) a[i] = static_cast<int>(rng() % 21) - 10;
+    return a;
+  };
+  for (int i = 0; i < 30; ++i) {
+    const vec3 p = angles();
+    const vec3 q = angles();
+    const Manifold tilted = Manifold::Cube().Rotate(p.x, p.y, p.z) +
+                            Manifold::Cube().Rotate(q.x, q.y, q.z);
+    EXPECT_EQ(tilted.Status(), Manifold::Error::NoError);
+    const Manifold expected = tilted ^ cube;
+    for (const vec3 offset : {vec3(-1, 0, 0), vec3(0, -1, 0), vec3(0, 0, -1)}) {
+      Manifold result = tilted + cube.Translate(offset);
+      EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+      result ^= cube;
+      EXPECT_NEAR(result.Volume(), expected.Volume(), 1e-6);
+      EXPECT_NEAR(result.SurfaceArea(), expected.SurfaceArea(), 1e-6)
+          << "angles " << p << q << " offset " << offset;
+    }
+  }
+}
+
+// Two thin wedges end to end, tilted. All three planes at each sharp corner of
+// the shared end coincide with the other wedge's or continue them.
+TEST(Boolean, ThinWedgesEndToEnd) {
+  const std::vector<vec3> points = {{0, 0, 0}, {1, 0, 0}, {1, 0, 0.1},
+                                    {0, 1, 0}, {1, 1, 0}, {1, 1, 0.1}};
+  const Manifold wedge = Manifold::Hull(points);
+  for (const vec3 angle :
+       {vec3(-6, -2, 10), vec3(-5, 6, 8), vec3(-7, -10, 7), vec3(5, -4, -2)}) {
+    const Manifold a = wedge.Rotate(angle.x, angle.y, angle.z);
+    const Manifold b =
+        wedge.Translate({0, -1, 0}).Rotate(angle.x, angle.y, angle.z);
+    for (const Manifold& result : {a + b, b + a}) {
+      EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+      EXPECT_EQ(result.Genus(), 0);
+      EXPECT_NEAR(result.Volume(), 0.1, 1e-6);
+      EXPECT_NEAR(result.SurfaceArea(), 2 * (1.1 + std::sqrt(1.01)) + 0.1,
+                  1e-6);
+    }
+  }
+}
+
 #if defined(MANIFOLD_DEBUG) && defined(MANIFOLD_ASSERT)
 // In a parallel BatchBoolean, the small pair below throws from the
 // orientation check while the pair of spheres is still being computed. The
