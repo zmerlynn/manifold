@@ -73,83 +73,36 @@ bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
 }
 
 // The direction each vertex of m moves to decide ties with other, which doesn't
-// move. It must move each face at the vertex outward, so that all of a face
-// ends up on the same side of a face of other that coincides with it: where
-// there are at most three distinct planes, it moves them all by one, and
-// elsewhere it is the vertex normal. It is at most twice the length of a
-// normal, so that a sharp wedge doesn't move a vertex by more than the
-// tolerance. Where that moves a face by less than half, only the faces that do
-// coincide with one of other count, and if they still can't all move, the
-// vertex stays.
+// move: one that moves the faces at the vertex outward, so that all of a face
+// ends up on the same side of a face of other that coincides with it. That is
+// the vertex normal, unless it moves one of the faces by less than half, which
+// has to be well above the fixed shift of Moved::P. Then only the faces that do
+// coincide with one of other count, and the vertex moves each of their planes
+// by at least half, however far that takes it at a sharp vertex. Where no
+// direction does that, as when two of them face each other, it gets none.
 Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
                         double tol) {
   const int numVert = m.NumVert();
   const int numTri = m.NumTri();
   Vec<vec3> disp(m.vertNormal_);
-  Vec<char> isOpen(numVert, true);  // verts to find a direction for
-  Vec<char> isUsed(numTri, true);   // faces that count
-  auto solve = [&]() {
-    std::vector<std::array<vec3, 3>> planes(numVert);
-    std::vector<int> numPlanes(numVert, 0);
-    for (int tri = 0; tri < numTri; ++tri) {
-      if (!isUsed[tri]) continue;
-      const vec3 n = m.faceNormal_[tri];
-      for (const int i : {0, 1, 2}) {
-        const int v = m.halfedge_.Start(3 * tri + i);
-        if (v < 0 || !isOpen[v] || numPlanes[v] < 0) continue;
-        bool seen = false;
-        for (int k = 0; k < numPlanes[v]; ++k)
-          if (la::dot(planes[v][k], n) > 1 - kPlaneTolerance) seen = true;
-        if (seen) continue;
-        if (numPlanes[v] == 3) {
-          numPlanes[v] = -1;
-          continue;
-        }
-        planes[v][numPlanes[v]++] = n;
-      }
-    }
-    for (int v = 0; v < numVert; ++v) {
-      const std::array<vec3, 3>& n = planes[v];
-      if (numPlanes[v] == 1) {
-        disp[v] = n[0];
-      } else if (numPlanes[v] == 2) {
-        disp[v] = (n[0] + n[1]) / (1 + la::dot(n[0], n[1]));
-      } else if (numPlanes[v] == 3) {
-        const double det = la::dot(n[0], la::cross(n[1], n[2]));
-        // three planes through a common line have no common offset
-        if (std::abs(det) > kPlaneTolerance)
-          disp[v] = (la::cross(n[1], n[2]) + la::cross(n[2], n[0]) +
-                     la::cross(n[0], n[1])) /
-                    det;
-      }
-      if (la::length(disp[v]) > 2) disp[v] = 2.0 * la::normalize(disp[v]);
-    }
-    isOpen = Vec<char>(numVert, false);
-    for (int tri = 0; tri < numTri; ++tri)
-      for (const int i : {0, 1, 2}) {
-        const int v = m.halfedge_.Start(3 * tri + i);
-        // also true for a NaN, from two planes that face each other
-        if (v >= 0 && isUsed[tri] &&
-            !(la::dot(disp[v], m.faceNormal_[tri]) >= 0.5))
-          isOpen[v] = true;
-      }
-  };
 
-  solve();
-  Vec<int> tris;
-  for (int tri = 0; tri < numTri; ++tri) {
-    isUsed[tri] = false;
+  Vec<char> isWeak(numVert, false);
+  for (int tri = 0; tri < numTri; ++tri)
     for (const int i : {0, 1, 2}) {
       const int v = m.halfedge_.Start(3 * tri + i);
-      if (v >= 0 && isOpen[v]) {
-        tris.push_back(tri);
-        break;
-      }
+      if (la::dot(disp[v], m.faceNormal_[tri]) < 0.5) isWeak[v] = true;
     }
-  }
+  Vec<int> tris;  // the triangles at those verts
+  for (int tri = 0; tri < numTri; ++tri)
+    if (isWeak[m.halfedge_.Start(3 * tri)] ||
+        isWeak[m.halfedge_.Start(3 * tri + 1)] ||
+        isWeak[m.halfedge_.Start(3 * tri + 2)])
+      tris.push_back(tri);
   if (tris.empty()) return disp;
+
+  Vec<char> coincides(tris.size(), false);
   auto recorderf = [&](int i, int tri) {
-    if (Coincide(m, tris[i], other, tri, tol)) isUsed[tris[i]] = true;
+    if (Coincide(m, tris[i], other, tri, tol)) coincides[i] = true;
   };
   auto recorder = MakeSimpleRecorder(recorderf);
   auto box = [&](int i) {
@@ -159,9 +112,52 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
     return Box(b.min - tol, b.max + tol);
   };
   other.collider_.Collisions<false>(recorder, box, tris.size(), true);
-  solve();
-  for (int v = 0; v < numVert; ++v)
-    if (isOpen[v]) disp[v] = vec3(0.0);
+
+  std::vector<std::vector<vec3>> planes(numVert);
+  for (size_t t = 0; t < tris.size(); ++t) {
+    if (!coincides[t]) continue;
+    const vec3 n = m.faceNormal_[tris[t]];
+    for (const int i : {0, 1, 2}) {
+      const int v = m.halfedge_.Start(3 * tris[t] + i);
+      if (isWeak[v] &&
+          std::none_of(planes[v].begin(), planes[v].end(), [n](vec3 plane) {
+            return la::dot(plane, n) > 1 - kPlaneTolerance;
+          }))
+        planes[v].push_back(n);
+    }
+  }
+  for (int v = 0; v < numVert; ++v) {
+    const std::vector<vec3>& n = planes[v];
+    if (n.empty()) continue;
+    vec3& d = disp[v];
+    // up to three planes have a common offset, unless two of them face each
+    // other or all three go through a common line
+    if (n.size() == 1) {
+      d = n[0];
+    } else if (n.size() == 2) {
+      const double sum = 1 + la::dot(n[0], n[1]);
+      if (sum > kPlaneTolerance) d = (n[0] + n[1]) / sum;
+    } else if (n.size() == 3) {
+      const double det = la::dot(n[0], la::cross(n[1], n[2]));
+      if (std::abs(det) > kPlaneTolerance)
+        d = (la::cross(n[1], n[2]) + la::cross(n[2], n[0]) +
+             la::cross(n[0], n[1])) /
+            det;
+    }
+    // elsewhere step towards the plane that is furthest behind
+    for (int step = 0;; ++step) {
+      const vec3 last = *std::min_element(
+          n.begin(), n.end(),
+          [d](vec3 a, vec3 b) { return la::dot(d, a) < la::dot(d, b); });
+      const double moved = la::dot(d, last);
+      if (moved >= 0.5) break;
+      if (step == 100) {
+        d = vec3(0.0);
+        break;
+      }
+      d += (1 - moved) * last;
+    }
+  }
   return disp;
 }
 
@@ -169,16 +165,17 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
 // its direction plus shift. At a tie (two values within TieTol) the two are
 // taken as equal, and the comparison is decided by how much the moves change
 // each. The moves are one real configuration, so all the ties are decided
-// alike, and they are less than half the tolerance, far above the rounding
-// that makes values which should be equal into ties.
+// alike. A face moves by at least an eighth of the tolerance, far above the
+// rounding that makes values which should be equal into ties.
 class Moved {
  public:
   // P of a boolean, a quarter of the tolerance along its Displacements, outward
   // when expanding and inward otherwise. Q stays, so where faces of the two
-  // coincide it doesn't matter how far P's moves, only that all of it moves to
-  // the same side. The shift is for the ties the displacements leave exact:
-  // along an axis where they have no component. It differs per axis so that a
-  // slope of 1, common on grids, can't cancel it.
+  // coincide, P's ends up on that side of Q's however far each of its verts
+  // moves. P is shifted a little more, for the ties the displacements leave
+  // exact: along an axis where they have no component, and at a vertex that has
+  // none. The shift differs per axis so that a slope of 1, common on grids,
+  // can't cancel it.
   static Moved P(const Manifold::Impl& m, const Manifold::Impl& inQ, double tol,
                  bool expandP) {
     const double step = tol / 4;
@@ -363,6 +360,8 @@ struct Kernel11 {
           Intersect(pRL[0], pRL[1], qRL[0], qRL[1], tol, gapRL[0] < gapRL[1]);
       double z = xyzz11.z, w = xyzz11.w, mz = z, mw = w;
       if (std::abs(z - w) <= tol) {
+        // The crossing as moved. As it is, it is at an end where the edges are
+        // tied, which the formula for whole lines can't tell.
         vec3 mpRL[2], mqRL[2];
         for (const int j : {0, 1}) {
           if (ofPRL[j]) {

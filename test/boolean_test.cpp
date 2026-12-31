@@ -2754,6 +2754,38 @@ TEST(Boolean, AddBackDifference) {
   EXPECT_EQ(part.Status(), Manifold::Error::NoError);
   check(part, cube.Rotate(3, -2.5, -0.5));
   EXPECT_NEAR((part + cube.Rotate(3, -2.5, -0.5)).SurfaceArea(), 6, 1e-6);
+
+  // sharp enough that an offset of its faces moves the rim much further
+  for (const double height : {0.2, 0.05, 0.001}) {
+    const Manifold flat = Manifold::Hull(std::vector<vec3>{
+        {0, 0, height}, {0.5, 0, 0}, {0, 0.5, 0}, {-0.5, 0, 0}, {0, -0.5, 0}});
+    for (const double angle : {-20, -10, 5, 15})
+      check(flat, cube.Translate({0, 0, -0.5}).Rotate(5, angle, 0));
+  }
+}
+
+// Four faces at the top corner of the pyramid coincide with faces of the other
+// solid. Its vertex normal hardly moves two of them, but there is a direction
+// that moves all four outward. All the coordinates are whole numbers.
+TEST(Boolean, FourCoincidentFacesAtCorner) {
+  // the part of a cube below the planes x = z and y = z
+  auto pyramid = [](double size) {
+    return Manifold::Hull(std::vector<vec3>{{0, 0, 0},
+                                            {size, 0, 0},
+                                            {0, size, 0},
+                                            {size, size, 0},
+                                            {size, size, size}});
+  };
+  const Manifold cut = pyramid(2).Translate({1, 1, 1}) -
+                       Manifold::Cube({2, 2, 2}).Translate({2, 0, 0});
+  EXPECT_EQ(cut.Status(), Manifold::Error::NoError);
+  EXPECT_NEAR(cut.Volume(), 8.0 / 3 - 0.5, 1e-9);
+  const Manifold result = pyramid(3) - cut;
+  EXPECT_EQ(result.Status(), Manifold::Error::NoError);
+  EXPECT_EQ(result.Genus(), 0);
+  EXPECT_NEAR(result.Volume(), 9 - cut.Volume(), 1e-9);
+  // from counting the faces of the unit tetrahedra that make up the result
+  EXPECT_NEAR(result.SurfaceArea(), 19 + 6 * std::sqrt(2.0), 1e-9);
 }
 
 // The last cube has a face in the plane of two faces of the other solid that

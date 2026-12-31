@@ -172,8 +172,8 @@ inline vec4 Intersect(const vec3& aL, const vec3& aR, vec3 bL, vec3 bR,
 
 /**
  * The (a.z, b.z) of Intersect, on the whole lines: no snapping of y within a
- * tolerance, and always measured from the left. For tie decisions, like
- * InterpolateLine.
+ * tolerance, and always measured from the left. For the moved verts of a tie
+ * decision.
  */
 inline vec2 IntersectZ(const vec3& aL, const vec3& aR, const vec3& bL,
                        const vec3& bR) {
