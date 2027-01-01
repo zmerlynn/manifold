@@ -22,6 +22,13 @@ jobs:
   fuzz:
     if: github.repository == 'zmerlynn/manifold'
     timeout-minutes: 55
+    # Four targets a run, or the one that was asked for. GitHub starts few of
+    # the hourly runs on this fork, and drops a corpus that no run has read for
+    # 7 days.
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ fromJSON(inputs.target && '[0]' || '[0, 1, 2, 3]') }}
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v7
@@ -29,6 +36,7 @@ jobs:
       id: pick
       env:
         TARGET: ${{ inputs.target }}
+        SLOT: ${{ matrix.slot }}
       run: |
         # When a target fails on master, comment it out with a TODO that names
         # its issue, so the others keep running.
@@ -88,7 +96,7 @@ jobs:
           # ManifoldFuzz.SimpleCube
         )
         # By run number, so a schedule that GitHub drops doesn't skip a target.
-        target=${TARGET:-${targets[GITHUB_RUN_NUMBER % ${#targets[@]}]}}
+        target=${TARGET:-${targets[(GITHUB_RUN_NUMBER * 4 + SLOT) % ${#targets[@]}]}}
         case $target in
           PolygonFuzz.*) binary=polygon_fuzz ;;
           ManifoldFuzz.*) binary=manifold_fuzz ;;
