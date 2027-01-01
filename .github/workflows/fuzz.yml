@@ -21,7 +21,8 @@ concurrency:
 jobs:
   fuzz:
     if: github.repository == 'zmerlynn/manifold'
-    timeout-minutes: 55
+    # Longer than upstream: the slow 2D targets need about an hour.
+    timeout-minutes: 90
     # Four targets a run, or the one that was asked for. GitHub starts few of
     # the hourly runs on this fork, and drops a corpus that no run has read for
     # 7 days.
@@ -122,8 +123,7 @@ jobs:
     # test/. The build is static because FuzzTest reads the coverage of one
     # binary only, and a shared libmanifold would be a second one.
     # On this fork: TBB is on, because three 2D targets reach the parallel
-    # paths. The library has no trace-cmp, which made large 2D inputs about 30
-    # times slower and ran them into the time limit.
+    # paths.
     - name: Build
       run: |
         cmake \
