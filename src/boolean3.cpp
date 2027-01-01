@@ -71,16 +71,16 @@ bool Coincide(const Manifold::Impl& inA, int a, const Manifold::Impl& inB,
   return true;
 }
 
-// The direction each vertex of m moves to decide ties with other, which doesn't
-// move: one that moves the faces at the vertex outward, so that all of a face
-// ends up on the same side of a face of other that coincides with it. That is
-// the vertex normal, unless it moves one of the faces by less than half, which
-// has to be well above the fixed shift of Moved::P. Then only the faces that do
-// coincide with one of other count, and the vertex moves each of them by at
-// least one, however far that takes it where the mesh is sharp. If they are in
-// at most three planes it is exactly one, so that a face stays parallel to
-// itself. The vertex gets no direction if none is found, as when two of those
-// faces face each other.
+// The direction each vertex of m moves to decide ties with other, which moves
+// by less: one that moves the faces at the vertex outward, so that all of a
+// face ends up on the same side of a face of other that coincides with it. That
+// is the vertex normal, unless it moves one of the faces by less than half,
+// which has to be well above the fixed shift of Moved::P. Then only the faces
+// that do coincide with one of other count, and the vertex moves each of them
+// by at least one, however far that takes it where the mesh is sharp. If they
+// are in at most three planes it is exactly one, so that a face stays parallel
+// to itself. The vertex gets no direction if none is found, as when two of
+// those faces face each other.
 Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
                         double tol) {
   const int numVert = m.NumVert();
@@ -163,23 +163,29 @@ Vec<vec3> Displacements(const Manifold::Impl& m, const Manifold::Impl& other,
 class Moved {
  public:
   // P of a boolean, a quarter of the tolerance along its Displacements, outward
-  // when expanding and inward otherwise. Q stays, so where faces of the two
-  // coincide, P's ends up on that side of Q's however far each of its verts
-  // moves. P is shifted a little more, for the ties the displacements leave
-  // exact: along an axis where they have no component, and at a vertex that has
-  // none. The shift differs per axis so that a slope of 1, common on grids,
-  // can't cancel it.
+  // when expanding and inward otherwise. Q moves by less than any of P's faces
+  // that coincide with one of its own, so P's face ends up on that side of Q's
+  // however far each of its verts moves. P is shifted a little more, for the
+  // ties the displacements leave exact: along an axis where they have no
+  // component, and at a vertex that has none. The shift differs per axis so
+  // that a slope of 1, common on grids, can't cancel it.
   static Moved P(const Manifold::Impl& m, const Manifold::Impl& inQ, double tol,
                  bool expandP) {
     const double step = tol / 4;
     return Moved(m, Displacements(m, inQ, tol), expandP ? step : -step,
                  step * vec3(1.0 / 61, 1.0 / 89, 1.0 / 113));
   }
+  // Q of a boolean, outward along its vertex normals by a quarter of P's step,
+  // which is half of the least that a coincident face of P moves. If Q stays,
+  // subtracting a mesh with the same rounded corners can leave a doubled face.
+  static Moved Q(const Manifold::Impl& m, double tol) {
+    return Moved(m, {}, tol / 16, vec3(0.0));
+  }
   // A mesh queried by points or a ray, outward along its vertex normals.
   static Moved Queried(const Manifold::Impl& m, double tol) {
     return Moved(m, {}, tol / 4, vec3(0.0));
   }
-  // Q of a boolean, or the points or the ray of a query, which don't move.
+  // The points or the ray of a query, which don't move.
   static Moved Still(const Manifold::Impl& m) {
     return Moved(m, {}, 0, vec3(0.0));
   }
@@ -813,6 +819,7 @@ Boolean3::Boolean3(const Manifold::Impl& inP, const Manifold::Impl& inQ,
   // Symbolic perturbation:
   // Union -> expand inP
   // Difference, Intersection -> contract inP
+  // inQ always expands, by less
 
   constexpr size_t INT_MAX_SZ =
       static_cast<size_t>(std::numeric_limits<int>::max());
@@ -839,7 +846,7 @@ Boolean3::Boolean3(const Manifold::Impl& inP, const Manifold::Impl& inQ,
 
   // the moved verts that decide ties
   const Moved mP = Moved::P(inP, inQ, tol, expandP_);
-  const Moved mQ = Moved::Still(inQ);
+  const Moved mQ = Moved::Q(inQ, tol);
 
   // Level 3
   // Build up the intersection of the edges and triangles, keeping only those

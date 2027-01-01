@@ -2678,6 +2678,34 @@ TEST(Boolean, SharedCornerUnionAfterDifference) {
   }
 }
 
+// A tilted cube and a tetrahedron on four of its corners, in single precision,
+// so that the corners are equal but not quite in the planes of the faces.
+TEST(Boolean, TetrahedronOfRoundedCube) {
+  const std::vector<std::vector<vec3>> tets = {
+      {{-1, -1, -1}, {1, -1, -1}, {1, -1, 1}, {1, 1, 1}},
+      {{1, -1, -1}, {-1, 1, -1}, {-1, -1, 1}, {-1, 1, 1}}};
+  auto make = [](const Manifold& m, vec3 a) {
+    return Manifold(m.Rotate(a.x, a.y, a.z).GetMeshGL());
+  };
+  const Manifold cube = Manifold::Cube(vec3(2.0), true);
+  std::mt19937 rng(1);
+  for (int i = 0; i < 200; ++i) {
+    vec3 a;
+    for (const int j : {0, 1, 2}) a[j] = static_cast<int>(rng() % 601) - 300;
+    a *= vec3(0.01, 0.01, 0.3);
+    for (const auto& points : tets) {
+      const Manifold tet = Manifold::Hull(points);
+      const Manifold p = make(cube, a);
+      const Manifold q = make(tet, a);
+      const Manifold cut = p - q;
+      EXPECT_EQ(cut.Status(), Manifold::Error::NoError);
+      EXPECT_NEAR(cut.SurfaceArea(), (cube - tet).SurfaceArea(), 1e-4)
+          << "angles " << a;
+      EXPECT_NEAR((cut + q).SurfaceArea(), 24, 1e-4) << "angles " << a;
+    }
+  }
+}
+
 // The top of the lower cube touches the bottom of the cube it is intersected
 // with. Its corners are where slightly tilted faces cross it, so a direction
 // that moves all the faces of a corner outward hardly moves the top.
