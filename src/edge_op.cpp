@@ -108,16 +108,26 @@ void Manifold::Impl::RemoveDegenerates(int firstNewVert) {
     return shortCollapsed;
   };
   // A triangle flat along its face normal, but not along its own normal, only
-  // needs its normal replaced. This moves no geometry.
-  auto replaceFlatNormals = [&]() {
+  // needs its normal replaced, which moves no geometry. Any other flat triangle
+  // has to go, even if that takes an input vert.
+  int flatCollapsed = 0;
+  auto fixFlatTris = [&]() {
     for (int tri = 0; tri < NumTri(); ++tri) {
       if (!halfedge_.Valid(3 * tri) || !IsFlat(tri, faceNormal_[tri])) continue;
       const vec3 v0 = vertPos_[halfedge_.Start(3 * tri)];
       const vec3 normal =
           SafeNormalize(la::cross(vertPos_[halfedge_.Start(3 * tri + 1)] - v0,
                                   vertPos_[halfedge_.Start(3 * tri + 2)] - v0));
-      if (normal != vec3(0.0) && !IsFlat(tri, normal))
+      if (normal != vec3(0.0) && !IsFlat(tri, normal)) {
         faceNormal_[tri] = normal;
+        continue;
+      }
+      for (const int edge : {3 * tri, 3 * tri + 1, 3 * tri + 2}) {
+        if (!Colinear(edge)) continue;
+        CollapseDegenerate(edge, scratch);
+        ++flatCollapsed;
+        break;
+      }
     }
   };
 
@@ -139,7 +149,7 @@ void Manifold::Impl::RemoveDegenerates(int firstNewVert) {
   for (int edge = 0; edge < static_cast<int>(halfedge_.size()); ++edge) {
     // Only remove verts created by the Boolean (index >= firstNewVert). Input
     // verts stay, so surfaces away from the intersection are not
-    // retriangulated.
+    // retriangulated. fixFlatTris() handles the flat triangles this leaves.
     if (!halfedge_.Valid(edge) || halfedge_.Start(edge) < firstNewVert)
       continue;
 
@@ -159,9 +169,9 @@ void Manifold::Impl::RemoveDegenerates(int firstNewVert) {
   // starts only near the triangles still flat, so that it changes nothing the
   // first pass already cleaned.
   const int secondShortCollapsed = collapseShortEdges(false);
-  replaceFlatNormals();
+  fixFlatTris();
   swapped += SwapDegenerateEdges(scratch, true);
-  replaceFlatNormals();
+  fixFlatTris();
 #ifdef MANIFOLD_DEBUG
   if (ManifoldParams().verbose >= 2) {
     std::cout << "swapped " << swapped << " edges in total" << std::endl;
@@ -169,7 +179,7 @@ void Manifold::Impl::RemoveDegenerates(int firstNewVert) {
 #endif
 
   if (shortCollapsed > 0 || secondShortCollapsed > 0 || colinear > 0 ||
-      swapped > 0 ||
+      swapped > 0 || flatCollapsed > 0 ||
       (!halfedgeTangent_.empty() &&
        halfedgeTangent_.size() != halfedge_.size())) {
     halfedgeTangent_.clear();
